@@ -1,4 +1,8 @@
+import { demoResponse } from './demo-data';
+
 let csrfToken = '';
+
+const demo = import.meta.env.VITE_SPNDR_DEMO === 'true';
 
 export function setCsrf(token: string): void {
   csrfToken = token;
@@ -15,6 +19,7 @@ export class ApiError extends Error {
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = init.method ?? 'GET';
+  if (demo) return demoResponse(path, method) as T;
   const headers = new Headers(init.headers);
   if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
   if (method !== 'GET' && method !== 'HEAD') headers.set('x-csrf-token', csrfToken);

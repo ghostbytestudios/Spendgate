@@ -9,5 +9,5 @@
     }
   },
   "include": ["packages/*/src/**/*.ts", "vitest.config.ts", "vitest.smoke.config.ts"],
-  "exclude": ["**/dist/**", "**/node_modules/**"]
+  "exclude": ["**/dist/**", "**/node_modules/**", "packages/web/**"]
 }

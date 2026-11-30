@@ -198,8 +198,10 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
 4. **Local web dashboard.** Done in this tree. Open `http://127.0.0.1:8787/ui` after `spndr start`
    and enter the code from `spndr pair`. Six pages, an HttpOnly session, and CSRF on writes. Provider
    keys are not shown.
-5. **Release prep.** npm package metadata and a Homebrew formula draft. Nothing is published from CI.
-   Threat model, and a GitHub Pages demo of the dashboard with mock data.
+5. **Release prep.** The threat model, a Homebrew formula draft, and a GitHub Pages workflow for a
+   mock-data demo are in the tree. npm publish, a real Homebrew tap, and turning Pages on need the
+   owner's credentials, so those steps are not done. See [docs/release.md](docs/release.md) and
+   [docs/threat-model.md](docs/threat-model.md).
 
 ## Contributing
 
