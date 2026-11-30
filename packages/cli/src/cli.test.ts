@@ -1,12 +1,13 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openStore } from '@spndr/core';
 import { createDaemon, type DaemonHandle } from '@spndr/daemon';
-import { removeState, writeState } from './daemon-control.js';
+import { isProcessAlive, removeState, stopDaemon, writeState } from './daemon-control.js';
 import { run } from './program.js';
-import { renderLaunchd, renderSystemd } from './service.js';
+import { renderLaunchd, renderSystemd, serviceStopPlan, stopInstalledUnit } from './service.js';
 
 const homes: string[] = [];
 const daemons: DaemonHandle[] = [];
@@ -247,12 +248,26 @@ describe('spndr cli', () => {
     const dir = path.join(home, 'unit');
     process.env.SPNDR_SERVICE_DIR = dir;
     process.env.SPNDR_SERVICE_DRY_RUN = '1';
-    expect(renderSystemd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home })).toContain(
-      'start --foreground',
-    );
-    expect(renderLaunchd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home })).toContain(
-      'com.ghostbytestudios.spndr',
-    );
+    const systemd = renderSystemd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home });
+    expect(systemd).toContain('start --foreground');
+    expect(systemd).toContain('Restart=on-failure');
+    expect(systemd).not.toContain('Restart=always');
+    expect(
+      serviceStopPlan({ kind: 'systemd', file: path.join(home, 'spndr.service'), body: systemd }),
+    ).toEqual({ command: 'systemctl', args: ['--user', 'stop', 'spndr.service'] });
+    const launchd = renderLaunchd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home });
+    expect(launchd).toContain('com.ghostbytestudios.spndr');
+    expect(launchd).toContain('<key>SuccessfulExit</key>');
+    expect(launchd).toContain('<false/>');
+    expect(launchd).not.toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    const bootout = serviceStopPlan({
+      kind: 'launchd',
+      file: path.join(home, 'com.ghostbytestudios.spndr.plist'),
+      body: launchd,
+    });
+    expect(bootout.command).toBe('launchctl');
+    expect(bootout.args[0]).toBe('bootout');
+    expect(bootout.args[2]).toBe(path.join(home, 'com.ghostbytestudios.spndr.plist'));
     const installed = await capture(['node', 'spndr', '--home', home, 'service', 'install']);
     expect(installed.code).toBe(0);
     const unitPath = path.join(
@@ -266,7 +281,177 @@ describe('spndr cli', () => {
     expect(removed.code).toBe(0);
     expect(fs.existsSync(unitPath)).toBe(false);
   });
+
+  it('does not signal a reused pid', async () => {
+    const home = tempHome();
+    process.env.SPNDR_SERVICE_DIR = path.join(home, 'no-unit');
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+    });
+    try {
+      if (!sleeper.pid) throw new Error('sleeper did not start');
+      writeState(home, {
+        pid: sleeper.pid,
+        port: 1,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        nonce: '0123456789abcdef0123456789abcdef',
+      });
+      const stopped = await stopDaemon(home);
+      expect(stopped).toEqual({ stopped: false, pid: null });
+      expect(isProcessAlive(sleeper.pid)).toBe(true);
+    } finally {
+      sleeper.kill('SIGKILL');
+    }
+  });
+
+  it('signals a process only when /health echoes the pid-file nonce', async () => {
+    const home = tempHome();
+    process.env.SPNDR_SERVICE_DIR = path.join(home, 'no-unit');
+    const nonce = 'abcdef0123456789abcdef0123456789';
+    const child = startHealthStub(home, nonce);
+    const children = [child];
+    try {
+      const port = await readPort(child);
+      if (!child.pid) throw new Error('health stub did not start');
+      writeState(home, {
+        pid: process.pid,
+        port,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        nonce,
+      });
+      const wrongPid = await stopDaemon(home);
+      expect(wrongPid.stopped).toBe(false);
+      expect(isProcessAlive(child.pid)).toBe(true);
+      expect(isProcessAlive(process.pid)).toBe(true);
+
+      writeState(home, {
+        pid: child.pid,
+        port,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        nonce: '00000000000000000000000000000000',
+      });
+      const wrongNonce = await stopDaemon(home);
+      expect(wrongNonce.stopped).toBe(false);
+      expect(isProcessAlive(child.pid)).toBe(true);
+
+      writeState(home, {
+        pid: child.pid,
+        port,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        nonce,
+      });
+      const exit = waitForChild(child);
+      const stopped = await stopDaemon(home);
+      expect(stopped).toEqual({ stopped: true, pid: child.pid });
+      expect(await exit).toEqual({ code: 0, signal: null });
+    } finally {
+      for (const item of children) {
+        if (item.exitCode === null && !item.killed) item.kill('SIGKILL');
+      }
+    }
+  });
+
+  it('asks the installed service manager to stop and does not signal a foreign pid', async () => {
+    const home = tempHome();
+    const dir = path.join(home, 'unit');
+    process.env.SPNDR_SERVICE_DIR = dir;
+    process.env.SPNDR_SERVICE_DRY_RUN = '1';
+    expect((await stopInstalledUnit(home)).installed).toBe(false);
+    const installed = await capture(['node', 'spndr', '--home', home, 'service', 'install']);
+    expect(installed.code).toBe(0);
+    const planned = await stopInstalledUnit(home);
+    expect(planned.installed).toBe(true);
+    if (planned.installed) {
+      expect(planned.detail).toContain(
+        process.platform === 'darwin' ? 'launchctl bootout' : 'systemctl --user stop spndr.service',
+      );
+    }
+    const sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+    });
+    try {
+      if (!sleeper.pid) throw new Error('sleeper did not start');
+      writeState(home, {
+        pid: sleeper.pid,
+        port: 1,
+        host: '127.0.0.1',
+        startedAt: new Date().toISOString(),
+        nonce: 'fedcba9876543210fedcba9876543210',
+      });
+      const stopped = await stopDaemon(home);
+      expect(stopped.stopped).toBe(true);
+      expect(stopped.pid).toBe(sleeper.pid);
+      expect(isProcessAlive(sleeper.pid)).toBe(true);
+    } finally {
+      sleeper.kill('SIGKILL');
+    }
+  });
 });
+
+function startHealthStub(home: string, nonce: string): ChildProcess {
+  const script = path.join(home, 'health-stub.mjs');
+  fs.writeFileSync(
+    script,
+    `import http from 'node:http';
+const nonce = process.env.NONCE ?? '';
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+  res.end(JSON.stringify({ ok: true, service: 'spndr', pid: process.pid, nonce }));
+});
+server.listen(0, '127.0.0.1', () => {
+  const address = server.address();
+  if (!address || typeof address === 'string') process.exit(1);
+  process.stdout.write(String(address.port) + '\\n');
+});
+process.on('SIGTERM', () => {
+  server.closeAllConnections();
+  server.close(() => process.exit(0));
+});
+`,
+  );
+  return spawn(process.execPath, [script], {
+    env: { ...process.env, NONCE: nonce },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function readPort(child: ChildProcess): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const timer = setTimeout(() => reject(new Error('health stub did not listen')), 3_000);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      if (!buffer.includes('\n')) return;
+      clearTimeout(timer);
+      const port = Number(buffer.split('\n')[0]);
+      if (!Number.isInteger(port)) reject(new Error(`bad port ${buffer}`));
+      else resolve(port);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`health stub exited ${code ?? 'null'} before listen`));
+    });
+  });
+}
+
+function waitForChild(
+  child: ChildProcess,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('child did not exit')), 3_000);
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
+  });
+}
 
 function tempHome(): string {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-cli-'));

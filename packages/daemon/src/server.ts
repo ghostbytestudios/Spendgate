@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import {
   assertNodeVersion,
@@ -31,6 +32,8 @@ export interface DaemonHandle {
   port: number;
   url: string;
   home: string;
+  /** Matches daemon.json so stop can tell this process from a reused pid. */
+  nonce: string;
   close: () => Promise<void>;
 }
 
@@ -52,6 +55,8 @@ export interface CreateDaemonOptions {
   requestHardTimeoutMs?: number;
   /** Hard cap for a streaming upstream call. */
   streamHardTimeoutMs?: number;
+  /** Identity echoed by /health. Generated when omitted. */
+  nonce?: string;
 }
 
 export async function createDaemon(options: CreateDaemonOptions): Promise<DaemonHandle> {
@@ -81,6 +86,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   const approvals = new ApprovalQueue();
   let closing = false;
   const startedAt = Date.now();
+  const nonce = options.nonce?.trim() || randomBytes(16).toString('hex');
   const context: ProxyContext = {
     store,
     keystore,
@@ -184,6 +190,8 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
         version: VERSION,
         pricingVersion: pricing.version,
         uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+        pid: process.pid,
+        nonce,
       });
       return;
     }
@@ -199,6 +207,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
           startedAt,
           home,
           adminToken,
+          nonce,
         },
         req,
         res,
@@ -227,18 +236,26 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     port: boundPort,
     url: `http://127.0.0.1:${boundPort}`,
     home,
+    nonce,
     close: async () => {
       if (closing) return;
       closing = true;
-      server.closeIdleConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      // server.close() waits for open connections. A dashboard SSE stream never
+      // ends on its own, so end those streams, deny held approvals, and abort
+      // upstream work first. The abort path settles or releases each reservation
+      // before the socket is closed.
+      events.endStreams();
+      approvals.denyAll();
+      await new Promise((resolve) => setImmediate(resolve));
+      for (const controller of inflight) controller.abort();
       const deadline = Date.now() + 5_000;
       while (inflight.size > 0 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      for (const controller of inflight) controller.abort();
+      server.closeIdleConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       store.close();
       logger.close();
     },

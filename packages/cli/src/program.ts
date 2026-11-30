@@ -124,11 +124,12 @@ Examples:
     .action(
       act(context, async () => {
         const result = await stopDaemon(context.home);
-        emit(
-          context,
-          result.stopped ? `Stopped Spndr (pid ${result.pid}).` : 'Spndr is not running.',
-          { ok: true, stopped: result.stopped, pid: result.pid },
-        );
+        const line = !result.stopped
+          ? 'Spndr is not running.'
+          : result.pid
+            ? `Stopped Spndr (pid ${result.pid}).`
+            : 'Stopped Spndr.';
+        emit(context, line, { ok: true, stopped: result.stopped, pid: result.pid });
       }),
     );
 

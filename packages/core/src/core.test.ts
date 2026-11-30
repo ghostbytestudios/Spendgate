@@ -443,6 +443,39 @@ describe('store', () => {
     store.close();
   });
 
+  it('expires every still-pending approval when the database opens again', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-store-'));
+    homes.push(home);
+    const store = openStore(home);
+    const created = store.createApp('cursor');
+    const pending = store.createApproval({
+      appId: created.app.id,
+      appName: 'cursor',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      estimateMicros: 50_000,
+      timeoutMs: 120_000,
+    });
+    const kept = store.createApproval({
+      appId: created.app.id,
+      appName: 'cursor',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      estimateMicros: 10_000,
+      timeoutMs: 120_000,
+    });
+    expect(store.resolveApproval(kept.id, 'allowed')?.status).toBe('allowed');
+    expect(pending.expiresAt > new Date().toISOString()).toBe(true);
+    store.close();
+
+    const reopened = openStore(home);
+    expect(reopened.listApprovals('pending')).toEqual([]);
+    expect(reopened.listApprovals('expired').map((row) => row.id)).toContain(pending.id);
+    expect(reopened.listApprovals('allowed').map((row) => row.id)).toContain(kept.id);
+    expect(reopened.resolveApproval(pending.id, 'allowed')).toBeNull();
+    reopened.close();
+  });
+
   it('drops a reservation that has not been refreshed for 15 minutes', () => {
     const { store, app } = openApp();
     const start = new Date('2026-06-01T00:00:00.000Z');

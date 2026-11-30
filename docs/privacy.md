@@ -4,15 +4,15 @@ Spndr runs on your machine. It is a proxy, not an account.
 
 ## What stays local
 
-| Data              | Where it lives                                           |
-| ----------------- | -------------------------------------------------------- |
-| Provider API keys | OS keychain, service `spndr`, one entry per provider     |
-| App tokens        | SHA-256 hash and a 4-character hint in sqlite            |
-| Usage             | sqlite: app, provider, model, tokens, cost, status, time |
-| Daemon state      | `~/.spndr/daemon.json` (pid and port)                    |
-| Admin token       | `~/.spndr/admin-token`, mode `0600`. The CLI sends it    |
-| Dashboard session | A hash and an expiry in `~/.spndr/sessions.json`         |
-| Process log       | `~/.spndr/daemon.log` (route, status, cost, request id)  |
+| Data              | Where it lives                                                   |
+| ----------------- | ---------------------------------------------------------------- |
+| Provider API keys | OS keychain, service `spndr`, one entry per provider             |
+| App tokens        | SHA-256 hash and a 4-character hint in sqlite                    |
+| Usage             | sqlite: app, provider, model, tokens, cost, status, time         |
+| Daemon state      | `~/.spndr/daemon.json` (pid, port, and a nonce `/health` echoes) |
+| Admin token       | `~/.spndr/admin-token`, mode `0600`. The CLI sends it            |
+| Dashboard session | A hash and an expiry in `~/.spndr/sessions.json`                 |
+| Process log       | `~/.spndr/daemon.log` (route, status, cost, request id)          |
 
 The home directory is created mode `0700`. The database, config, and log are mode `0600`.
 

@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { daemonLogFile, databaseFile, openStore } from '@spndr/core';
+import { daemonLogFile, databaseFile, MemoryKeyStore, openStore } from '@spndr/core';
+import { createDaemon } from './server.js';
 import { controlFetch, postProxy, startFixture } from './test/harness.js';
 
 const SECRET_PROMPT = 'SECRET_PROMPT_DO_NOT_LOG';
@@ -91,6 +94,41 @@ describe('approvals', () => {
       }
     } finally {
       await fixture.close();
+    }
+  });
+
+  it('expires approvals left pending by the previous process, so allow is not a live hold', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-restart-'));
+    const store = openStore(home);
+    const created = store.createApp('demo');
+    const pending = store.createApproval({
+      appId: created.app.id,
+      appName: 'demo',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      estimateMicros: 50_000,
+      timeoutMs: 120_000,
+    });
+    store.close();
+    const daemon = await createDaemon({ home, port: 0, keystore: new MemoryKeyStore() });
+    try {
+      const listed = await controlFetch(home, daemon.port, '/approvals?status=pending');
+      const body = (await listed.json()) as { approvals: Array<{ id: string }> };
+      expect(body.approvals).toEqual([]);
+
+      const expired = await controlFetch(home, daemon.port, '/approvals?status=expired');
+      const expiredBody = (await expired.json()) as { approvals: Array<{ id: string }> };
+      expect(expiredBody.approvals.map((row) => row.id)).toContain(pending.id);
+
+      const allow = await controlFetch(home, daemon.port, `/approvals/${pending.id}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'allow' }),
+      });
+      expect(allow.status).toBe(404);
+    } finally {
+      await daemon.close();
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

@@ -60,6 +60,7 @@ type Listener = (event: DaemonEvent) => void;
 /** In-process fan-out for the SSE stream. Payloads are metadata only. */
 export class EventHub {
   private readonly listeners = new Set<Listener>();
+  private readonly streams = new Set<() => void>();
 
   publish(event: DaemonEvent): void {
     for (const listener of this.listeners) listener(event);
@@ -68,5 +69,15 @@ export class EventHub {
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Remember one dashboard SSE response so shutdown can end it. */
+  trackStream(end: () => void): () => void {
+    this.streams.add(end);
+    return () => this.streams.delete(end);
+  }
+
+  endStreams(): void {
+    for (const end of [...this.streams]) end();
   }
 }

@@ -108,6 +108,7 @@ export async function startMock(options?: {
     close: () =>
       new Promise((resolve, reject) => {
         for (const socket of sockets) socket.destroy();
+        server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };

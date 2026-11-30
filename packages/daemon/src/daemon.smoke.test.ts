@@ -50,11 +50,17 @@ describe('daemon smoke', () => {
 
     const state = JSON.parse(fs.readFileSync(path.join(home, 'daemon.json'), 'utf8')) as {
       host: string;
+      pid: number;
+      nonce: string;
     };
     expect(state.host).toBe('127.0.0.1');
+    expect(state.pid).toBe(health.pid);
+    expect(state.nonce).toBe(health.nonce);
+    expect(state.nonce.length).toBeGreaterThanOrEqual(16);
 
     child.kill('SIGTERM');
-    await waitForExit(child);
+    const exited = await waitForExit(child);
+    expect(exited).toEqual({ code: 0, signal: null });
   });
 });
 
@@ -74,13 +80,20 @@ async function freePort(): Promise<number> {
 async function waitForHealth(
   port: number,
   logs: () => string,
-): Promise<{ ok: boolean; service: string }> {
+): Promise<{ ok: boolean; service: string; pid: number; nonce: string }> {
   const deadline = Date.now() + 8_000;
   let last = '';
   while (Date.now() < deadline) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/health`);
-      if (response.ok) return (await response.json()) as { ok: boolean; service: string };
+      if (response.ok) {
+        return (await response.json()) as {
+          ok: boolean;
+          service: string;
+          pid: number;
+          nonce: string;
+        };
+      }
       last = `status ${response.status}`;
     } catch (error) {
       last = error instanceof Error ? error.message : 'not up';
@@ -90,10 +103,17 @@ async function waitForHealth(
   throw new Error(`daemon did not answer /health (${last}). Logs:\n${logs()}`);
 }
 
-async function waitForExit(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
-  await new Promise<void>((resolve) => {
-    child.once('exit', () => resolve());
-    setTimeout(() => resolve(), 3_000);
+async function waitForExit(
+  child: ChildProcess,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('daemon did not exit after SIGTERM')), 3_000);
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
   });
 }

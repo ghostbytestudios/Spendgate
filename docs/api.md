@@ -46,4 +46,4 @@ spndr service install
 spndr service uninstall
 ```
 
-On macOS this writes `~/Library/LaunchAgents/com.ghostbytestudios.spndr.plist` and bootstraps it with `launchctl`. On Linux it writes `~/.config/systemd/user/spndr.service` and runs `systemctl --user enable --now`. The unit runs `spndr start --foreground` with `SPNDR_HOME` set. Windows is not supported.
+On macOS this writes `~/Library/LaunchAgents/com.ghostbytestudios.spndr.plist` and bootstraps it with `launchctl`. `KeepAlive` is `{ SuccessfulExit: false }`, so a clean stop is not started again. On Linux it writes `~/.config/systemd/user/spndr.service` and runs `systemctl --user enable --now`. `Restart=on-failure` does not relaunch the unit after `systemctl --user stop` or a zero exit. The unit runs `spndr start --foreground` with `SPNDR_HOME` set. Windows is not supported. `spndr stop` uses `launchctl bootout` or `systemctl --user stop` when that unit is installed.
