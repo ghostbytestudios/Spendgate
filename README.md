@@ -131,10 +131,13 @@ More detail is in [docs/cli.md](docs/cli.md).
 ## Caps and prices
 
 Before a request is forwarded, Spndr estimates input tokens from the JSON text (about 4 characters
-each) and output tokens from `max_tokens` / `max_completion_tokens` / `max_output_tokens`. If none of
-those is set, it assumes 1024 output tokens. That estimate, plus any in-flight reservation, is checked
-against the daily cap and then the monthly cap. Over the cap, the daemon returns **402** and does not
-call the provider:
+each). Output tokens come from `max_tokens`, `max_completion_tokens`, `max_output_tokens`, or Ollama's
+`num_predict`. When the app has a spend cap and none of those is set, the estimate uses the model's
+maximum output, then Spndr lowers it — and writes that limit onto the request — until the worst case
+fits the money still left under the cap. If one output token still does not fit, the daemon returns
+**402** and does not call the provider. An app with no cap assumes 1024 output tokens when the request
+sets no limit. The estimate, plus any in-flight reservation, is checked against the daily cap and then
+the monthly cap:
 
 ```json
 {
@@ -170,8 +173,11 @@ Only token endpoints are priced. Other paths (images, audio, files, batches, fin
 `endpoint_not_priceable`, or a hold when an approval rule is set. `GET` and `HEAD`, including
 `/v1/models`, are forwarded and recorded at $0. The allowlist is in [docs/proxy.md](docs/proxy.md).
 
-Two requests at once cannot both pass a cap they would share. The reservation is held until the
-response is settled, and a reservation left behind by a crash stops counting after 15 minutes.
+Two requests at once cannot both pass a cap they would share. The reservation stays in force for the
+whole request, including an approval wait, and is refreshed while that request is in flight. It is
+removed when the response is settled. A hold opened before UTC midnight still counts against the new
+day until it is released. A reservation left by a crash is dropped the next time the daemon starts, and
+a hold that stops being refreshed stops counting after 15 minutes.
 
 ## Layout
 

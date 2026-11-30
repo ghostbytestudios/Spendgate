@@ -14,6 +14,8 @@ export const CACHE_READ_INPUT_MULTIPLIER = 0.1;
 const RateSchema = z.object({
   inputPerMillion: z.number().nonnegative(),
   outputPerMillion: z.number().nonnegative(),
+  /** Catalog ceiling for one completion. Omitted rows use the provider fallback. */
+  maxOutputTokens: z.number().int().positive().optional(),
 });
 
 const PricingFileSchema = z.object({
@@ -25,6 +27,7 @@ const PricingFileSchema = z.object({
       id: z.string().trim().min(1).max(200),
       inputPerMillion: z.number().nonnegative(),
       outputPerMillion: z.number().nonnegative(),
+      maxOutputTokens: z.number().int().positive().optional(),
     }),
   ),
   defaults: z.object({
@@ -59,16 +62,32 @@ export interface PricingTable {
   updated: string;
   source: string;
   rateFor(provider: ProviderId, model: string): ResolvedRate;
+  /** Most tokens one completion can emit. Unknown models use a high provider ceiling. */
+  maxOutputFor(provider: ProviderId, model: string): number;
+}
+
+interface CatalogEntry {
+  rate: TokenRate;
+  maxOutputTokens?: number;
 }
 
 interface PricingData {
   version: number;
   updated: string;
   source: string;
-  models: Map<string, TokenRate>;
+  models: Map<string, CatalogEntry>;
   /** Floor for an id that is not in the table. At least the priciest listed model. */
   unknown: Record<ProviderId, TokenRate>;
+  defaultMax: Record<ProviderId, number>;
 }
+
+/** Used when the price file does not set a max output. High, so a cap fails closed. */
+const FALLBACK_MAX_OUTPUT: Record<ProviderId, number> = {
+  openai: 200_000,
+  anthropic: 128_000,
+  openrouter: 200_000,
+  ollama: 128_000,
+};
 
 export function bundledPricingPath(): string {
   return fileURLToPath(new URL('./pricing.json', import.meta.url));
@@ -94,7 +113,7 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
     const detail = parsed.error.issues.map((issue) => issue.message).join('; ');
     throw new SpndrError(`Pricing file ${source} is invalid: ${detail}`, 'pricing');
   }
-  const models = new Map<string, TokenRate>();
+  const models = new Map<string, CatalogEntry>();
   for (const model of parsed.data.models) {
     const key = modelKey(model.provider, model.id);
     if (models.has(key)) {
@@ -104,8 +123,11 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
       );
     }
     models.set(key, {
-      inputPerMillion: model.inputPerMillion,
-      outputPerMillion: model.outputPerMillion,
+      rate: {
+        inputPerMillion: model.inputPerMillion,
+        outputPerMillion: model.outputPerMillion,
+      },
+      ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
     });
   }
   const data: PricingData = {
@@ -114,6 +136,12 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
     source,
     models,
     unknown: unknownRates(models, parsed.data.defaults),
+    defaultMax: {
+      openai: parsed.data.defaults.openai.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.openai,
+      anthropic: parsed.data.defaults.anthropic.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.anthropic,
+      openrouter: parsed.data.defaults.openrouter.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.openrouter,
+      ollama: parsed.data.defaults.ollama.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.ollama,
+    },
   };
   return {
     version: data.version,
@@ -121,6 +149,9 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
     source: data.source,
     rateFor(provider, model) {
       return rateFor(data, provider, model);
+    },
+    maxOutputFor(provider, model) {
+      return maxOutputFor(data, provider, model);
     },
   };
 }
@@ -148,36 +179,47 @@ export function priceTokens(
 }
 
 function rateFor(data: PricingData, provider: ProviderId, model: string): ResolvedRate {
-  const exact = data.models.get(modelKey(provider, model));
-  if (exact) return knownRate(exact, true);
-  const slash = model.lastIndexOf('/');
-  const suffix = slash >= 0 ? model.slice(slash + 1) : model;
-  const bySuffix = data.models.get(modelKey(provider, suffix));
-  if (bySuffix) return knownRate(bySuffix, true);
-  const prefix = `${provider}\0`;
-  for (const [key, rate] of data.models) {
-    if (!key.startsWith(prefix)) continue;
-    const id = key.slice(prefix.length);
-    if (id === suffix || id.endsWith(`/${suffix}`) || suffix.endsWith(`/${id}`)) {
-      return knownRate(rate, true);
-    }
-  }
+  const entry = findEntry(data, provider, model);
+  if (entry) return knownRate(entry.rate, true);
   return knownRate(data.unknown[provider], false);
 }
 
+function maxOutputFor(data: PricingData, provider: ProviderId, model: string): number {
+  return findEntry(data, provider, model)?.maxOutputTokens ?? data.defaultMax[provider];
+}
+
+function findEntry(data: PricingData, provider: ProviderId, model: string): CatalogEntry | null {
+  const exact = data.models.get(modelKey(provider, model));
+  if (exact) return exact;
+  const slash = model.lastIndexOf('/');
+  const suffix = slash >= 0 ? model.slice(slash + 1) : model;
+  const bySuffix = data.models.get(modelKey(provider, suffix));
+  if (bySuffix) return bySuffix;
+  const prefix = `${provider}\0`;
+  for (const [key, entry] of data.models) {
+    if (!key.startsWith(prefix)) continue;
+    const id = key.slice(prefix.length);
+    if (id === suffix || id.endsWith(`/${suffix}`) || suffix.endsWith(`/${id}`)) return entry;
+  }
+  return null;
+}
+
 function unknownRates(
-  models: Map<string, TokenRate>,
+  models: Map<string, CatalogEntry>,
   defaults: Record<ProviderId, TokenRate>,
 ): Record<ProviderId, TokenRate> {
   const rates = {} as Record<ProviderId, TokenRate>;
   for (const provider of PROVIDER_IDS) {
-    rates[provider] = { ...defaults[provider] };
+    rates[provider] = {
+      inputPerMillion: defaults[provider].inputPerMillion,
+      outputPerMillion: defaults[provider].outputPerMillion,
+    };
   }
-  for (const [key, rate] of models) {
+  for (const [key, entry] of models) {
     const provider = key.slice(0, key.indexOf('\0')) as ProviderId;
     const current = rates[provider];
-    current.inputPerMillion = Math.max(current.inputPerMillion, rate.inputPerMillion);
-    current.outputPerMillion = Math.max(current.outputPerMillion, rate.outputPerMillion);
+    current.inputPerMillion = Math.max(current.inputPerMillion, entry.rate.inputPerMillion);
+    current.outputPerMillion = Math.max(current.outputPerMillion, entry.rate.outputPerMillion);
   }
   return rates;
 }

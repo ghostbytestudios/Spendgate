@@ -23,6 +23,7 @@ import {
   type UsageEstimate,
 } from '@spndr/core';
 import { prepareBody } from './body.js';
+import { applyOutputLimit, isGenerationRequest, quoteCappedGeneration } from './output-limit.js';
 import { errorBody, hasRequestBody, headerValue, readBody, sendJson } from './http.js';
 import type { ApprovalQueue } from './approvals.js';
 import type { EventHub } from './events.js';
@@ -140,15 +141,16 @@ export async function proxyRequest(
     route.rest,
   );
   const endpoint = classifyEndpoint(route.provider, req.method, route.rest);
-  let estimate = estimateRequest(
+  const draft = estimateRequest(
     route.provider,
     prepared.json,
     prepared.raw.length,
     context.pricing,
   );
-  if (endpoint === 'readonly') {
-    estimate = { model: estimate.model, inputTokens: 0, outputTokens: 0, costMicros: 0 };
-  }
+  let estimate: UsageEstimate =
+    endpoint === 'readonly'
+      ? { model: draft.model, inputTokens: 0, outputTokens: 0, costMicros: 0 }
+      : draft;
   const info = PROVIDERS[route.provider];
   const rule = context.store.getApprovalRule(app.id);
   if (endpoint === 'unpriced' && !rule) {
@@ -211,11 +213,43 @@ export async function proxyRequest(
     }
   }
 
+  const capApplies = app.dailyMicros !== null || app.monthlyMicros !== null;
+  const generation = endpoint === 'priced' && isGenerationRequest(route.rest, prepared.json);
+  const jsonBody = isRecord(prepared.json) ? prepared.json : null;
+  const unchecked =
+    capApplies && generation && jsonBody === null
+      ? estimateAtModelMax(context.pricing, route.provider, draft)
+      : draft;
   const reservation = context.store.tryReserve({
     appId: app.id,
-    estimateMicros: estimate.costMicros,
+    estimateMicros: endpoint === 'readonly' ? 0 : unchecked.costMicros,
     now: context.now(),
+    ...(capApplies && generation && jsonBody
+      ? {
+          quote: (remainingMicros: number) =>
+            quoteCappedGeneration(
+              context.pricing,
+              route.provider,
+              jsonBody,
+              draft,
+              remainingMicros,
+            ),
+        }
+      : {}),
   });
+  if (endpoint !== 'readonly') {
+    estimate = {
+      model: draft.model,
+      inputTokens: draft.inputTokens,
+      outputTokens: reservation.outputTokens ?? unchecked.outputTokens,
+      costMicros: reservation.estimateMicros,
+    };
+  }
+  if (reservation.ok && reservation.rewrite && jsonBody && reservation.outputTokens !== undefined) {
+    applyOutputLimit(route.provider, route.rest, jsonBody, reservation.outputTokens);
+    prepared.raw = Buffer.from(JSON.stringify(jsonBody));
+  }
+
   if (!reservation.ok) {
     context.store.insertUsage(
       usageFrom(app, route.provider, estimate, requestId, {
@@ -240,60 +274,70 @@ export async function proxyRequest(
     return;
   }
 
-  const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
-  const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
-  if (rule && approvalReason) {
-    const approval = context.store.createApproval({
-      appId: app.id,
-      appName: app.name,
-      provider: route.provider,
-      model: estimate.model,
-      estimateMicros: estimate.costMicros,
-      timeoutMs: rule.timeoutMs,
-      now: context.now(),
-    });
-    context.events.publish({
-      type: 'approval.requested',
-      at: approval.createdAt,
-      id: approval.id,
-      app: app.name,
-      provider: route.provider,
-      model: estimate.model,
-      estimateMicros: estimate.costMicros,
-      expiresAt: approval.expiresAt,
-    });
-    const decision = await context.approvals.hold(approval.id, rule.timeoutMs);
-    const status =
-      decision === 'allowed' ? 'allowed' : decision === 'denied' ? 'denied' : 'expired';
-    context.store.resolveApproval(approval.id, status);
-    context.events.publish({
-      type: 'approval.resolved',
-      at: new Date().toISOString(),
-      id: approval.id,
-      app: app.name,
-      decision: status,
-    });
-    if (decision !== 'allowed') {
-      context.store.release(reservation.reservationId ?? '');
-      context.store.insertUsage(
-        usageFrom(app, route.provider, estimate, requestId, {
-          status: 'rejected',
-          httpStatus: 403,
-          costMicros: 0,
-          costSource: 'none',
-        }),
-      );
-      sendJson(
-        res,
-        403,
-        errorBody(
-          decision === 'expired' ? 'approval_expired' : 'approval_denied',
-          approvalDenialMessage(decision, approvalReason, info.label, estimate.model, route.rest),
-          { approvalId: approval.id, app: app.name, reason: approvalReason },
-        ),
-      );
-      return;
+  const reservationId = reservation.reservationId ?? '';
+  try {
+    const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
+    const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
+    if (rule && approvalReason) {
+      const approval = context.store.createApproval({
+        appId: app.id,
+        appName: app.name,
+        provider: route.provider,
+        model: estimate.model,
+        estimateMicros: estimate.costMicros,
+        timeoutMs: rule.timeoutMs,
+        now: context.now(),
+      });
+      context.events.publish({
+        type: 'approval.requested',
+        at: approval.createdAt,
+        id: approval.id,
+        app: app.name,
+        provider: route.provider,
+        model: estimate.model,
+        estimateMicros: estimate.costMicros,
+        expiresAt: approval.expiresAt,
+      });
+      const decision = await context.approvals.hold(approval.id, rule.timeoutMs);
+      const status =
+        decision === 'allowed' ? 'allowed' : decision === 'denied' ? 'denied' : 'expired';
+      context.store.resolveApproval(approval.id, status);
+      context.events.publish({
+        type: 'approval.resolved',
+        at: new Date().toISOString(),
+        id: approval.id,
+        app: app.name,
+        decision: status,
+      });
+      if (decision !== 'allowed') {
+        context.store.release(reservationId);
+        context.store.insertUsage(
+          usageFrom(app, route.provider, estimate, requestId, {
+            status: 'rejected',
+            httpStatus: 403,
+            costMicros: 0,
+            costSource: 'none',
+          }),
+        );
+        sendJson(
+          res,
+          403,
+          errorBody(
+            decision === 'expired' ? 'approval_expired' : 'approval_denied',
+            approvalDenialMessage(decision, approvalReason, info.label, estimate.model, route.rest),
+            { approvalId: approval.id, app: app.name, reason: approvalReason },
+          ),
+        );
+        return;
+      }
     }
+  } catch (error) {
+    try {
+      context.store.release(reservationId);
+    } catch {
+      // The hold was already released, or the database is closing.
+    }
+    throw error;
   }
 
   const controller = new AbortController();
@@ -396,6 +440,19 @@ export async function proxyRequest(
     res.off('close', onClose);
     context.inflight.delete(controller);
   }
+}
+
+function estimateAtModelMax(
+  pricing: PricingTable,
+  provider: ProviderId,
+  draft: UsageEstimate,
+): UsageEstimate {
+  const outputTokens = pricing.maxOutputFor(provider, draft.model);
+  return {
+    ...draft,
+    outputTokens,
+    costMicros: priceTokens(pricing, provider, draft.model, draft.inputTokens, outputTokens),
+  };
 }
 
 function extractAppToken(req: IncomingMessage): string | null {
