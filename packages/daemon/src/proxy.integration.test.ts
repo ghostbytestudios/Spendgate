@@ -1,5 +1,9 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MemoryKeyStore, openStore, type ProviderId } from '@spndr/core';
 import { createDaemon, isLoopbackHost, joinUpstream, matchProvider } from '@spndr/daemon';
 import { prepareBody } from './body.js';
 import { postProxy, startFixture } from './test/harness.js';
@@ -212,4 +216,462 @@ describe('proxy', () => {
       await fixture.close();
     }
   });
+
+  it('strips hop-by-hop and client metadata, and does not return hop-by-hop responses', async () => {
+    const captured: CapturedRequest[] = [];
+    const upstream = http.createServer(async (req, res) => {
+      captured.push({ headers: req.headers, body: await readIncoming(req), url: req.url });
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        connection: 'close, x-hop',
+        'keep-alive': 'timeout=42, max=7',
+        upgrade: 'h2c',
+        te: 'trailers',
+        trailer: 'expires',
+        'proxy-authenticate': 'Basic realm="upstream"',
+        'proxy-connection': 'keep-alive',
+        'x-hop': 'hop-secret',
+        'x-provider-marker': 'kept',
+        'content-encoding': 'identity',
+      });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'ok' } }],
+          usage: { prompt_tokens: 3, completion_tokens: 4 },
+        }),
+      );
+    });
+    const upstreamPort = await listen(upstream);
+    const proxy = await startProxy({ openai: `http://127.0.0.1:${upstreamPort}` });
+    try {
+      const payload = JSON.stringify({
+        model: 'gpt-4o-mini',
+        stream: true,
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      const response = await postRaw(
+        proxy.daemon.port,
+        '/openai/v1/chat/completions',
+        {
+          host: `127.0.0.1:${proxy.daemon.port}`,
+          authorization: `Bearer ${proxy.token}`,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+          connection: 'keep-alive, x-hop',
+          'keep-alive': 'timeout=5, max=100',
+          upgrade: 'websocket',
+          expect: '100-continue',
+          te: 'trailers',
+          'proxy-connection': 'keep-alive',
+          'proxy-authorization': 'Basic abc',
+          cookie: 'spndr_session=session-secret',
+          origin: 'http://evil.example',
+          referer: 'http://evil.example/page',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'websocket',
+          'x-hop': 'hop-secret',
+          'x-request-id': 'trace-1',
+          'x-api-key': proxy.token,
+        },
+        payload,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers['x-provider-marker']).toBe('kept');
+      expect(response.headers['x-hop']).toBeUndefined();
+      expect(response.headers.upgrade).toBeUndefined();
+      expect(response.headers.te).toBeUndefined();
+      expect(response.headers.trailer).toBeUndefined();
+      expect(String(response.headers['keep-alive'] ?? '')).not.toContain('42');
+      expect(response.headers['proxy-authenticate']).toBeUndefined();
+      expect(response.headers['proxy-connection']).toBeUndefined();
+      expect(response.headers['content-encoding']).toBeUndefined();
+      expect(response.headers.connection ?? '').not.toContain('x-hop');
+
+      const forwarded = captured[0];
+      expect(forwarded?.headers.authorization).toBe('Bearer sk-provider-test-key');
+      expect(forwarded?.headers['x-request-id']).toBe('trace-1');
+      expect(forwarded?.headers.host).toBe(`127.0.0.1:${upstreamPort}`);
+      expect(Number(forwarded?.headers['content-length'])).toBe(
+        Buffer.byteLength(forwarded?.body ?? ''),
+      );
+      expect(Buffer.byteLength(forwarded?.body ?? '')).toBeGreaterThan(Buffer.byteLength(payload));
+      expect(forwarded?.body).toContain('"include_usage":true');
+      expect(forwarded?.headers['x-api-key']).toBeUndefined();
+      expect(forwarded?.headers.cookie).toBeUndefined();
+      expect(forwarded?.headers.origin).toBeUndefined();
+      expect(forwarded?.headers.referer).toBeUndefined();
+      expect(forwarded?.headers['sec-fetch-site']).toBeUndefined();
+      expect(forwarded?.headers['sec-fetch-mode']).not.toBe('websocket');
+      expect(forwarded?.headers['keep-alive']).toBeUndefined();
+      expect(forwarded?.headers.upgrade).toBeUndefined();
+      expect(forwarded?.headers.expect).toBeUndefined();
+      expect(forwarded?.headers.te).toBeUndefined();
+      expect(forwarded?.headers['proxy-connection']).toBeUndefined();
+      expect(forwarded?.headers['proxy-authorization']).toBeUndefined();
+      expect(forwarded?.headers['x-hop']).toBeUndefined();
+      expect(forwarded?.headers.connection ?? '').not.toContain('x-hop');
+      const leaked = JSON.stringify(forwarded?.headers);
+      expect(leaked).not.toContain(proxy.token);
+      expect(leaked).not.toContain('session-secret');
+      expect(leaked).not.toContain('hop-secret');
+      expect(leaked).not.toContain('evil.example');
+
+      const trailed = await postRaw(
+        proxy.daemon.port,
+        '/openai/v1/chat/completions',
+        {
+          host: `127.0.0.1:${proxy.daemon.port}`,
+          authorization: `Bearer ${proxy.token}`,
+          'content-type': 'application/json',
+          trailer: 'expires',
+          te: 'trailers',
+        },
+        JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] }),
+      );
+      expect(trailed.status).toBe(200);
+      expect(captured[1]?.headers.trailer).toBeUndefined();
+      expect(captured[1]?.headers.te).toBeUndefined();
+    } finally {
+      await proxy.close();
+      await closeServer(upstream);
+    }
+  });
+
+  it.each(['/api/chat', '/api/generate'])(
+    'streams Ollama %s as NDJSON when stream is omitted',
+    async (apiPath) => {
+      const upstream = await startOllamaUpstream();
+      const proxy = await startProxy({ ollama: `http://127.0.0.1:${upstream.port}` });
+      try {
+        const started = performance.now();
+        const response = await fetch(`http://127.0.0.1:${proxy.daemon.port}/ollama${apiPath}`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${proxy.token}`,
+            'content-type': 'application/json',
+            cookie: 'spndr_session=session-secret',
+            origin: 'http://127.0.0.1:8787',
+            referer: 'http://127.0.0.1:8787/ui/',
+            'sec-fetch-site': 'same-origin',
+          },
+          body: JSON.stringify({
+            model: 'llama3.1',
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
+        });
+        expect(response.status).toBe(200);
+        const contentType = response.headers.get('content-type') ?? '';
+        if (apiPath === '/api/chat') expect(contentType).toContain('application/x-ndjson');
+        else expect(contentType).not.toContain('ndjson');
+        const timed = await readTimed(response);
+        expect(timed.firstChunk).toContain('Hello');
+        expect(timed.firstChunk).not.toContain('prompt_eval_count');
+        expect(timed.gapMs).toBeGreaterThanOrEqual(200);
+        expect(timed.text).toContain('"eval_count":5');
+        expect(performance.now() - started).toBeGreaterThanOrEqual(timed.gapMs);
+
+        const forwarded = upstream.captured[0];
+        expect(forwarded?.url).toBe(apiPath);
+        expect(forwarded?.body).not.toContain('"stream"');
+        expect(forwarded?.headers.authorization).toBeUndefined();
+        expect(forwarded?.headers.cookie).toBeUndefined();
+        expect(forwarded?.headers.origin).toBeUndefined();
+        expect(forwarded?.headers.referer).toBeUndefined();
+        expect(forwarded?.headers['sec-fetch-site']).toBeUndefined();
+        expect(JSON.stringify(forwarded?.headers)).not.toContain(proxy.token);
+        expect(JSON.stringify(forwarded?.headers)).not.toContain('session-secret');
+
+        const store = openStore(proxy.home);
+        const rows = store.listUsage({ limit: 10 });
+        store.close();
+        expect(rows[0]).toMatchObject({
+          provider: 'ollama',
+          model: 'llama3.1',
+          inputTokens: 9,
+          outputTokens: 5,
+          costSource: 'usage',
+          status: 'ok',
+          httpStatus: 200,
+        });
+      } finally {
+        await proxy.close();
+        await upstream.close();
+      }
+    },
+  );
+
+  it('passes application/x-ndjson through before the upstream finishes', async () => {
+    const first = `${JSON.stringify({ choices: [{ delta: { content: 'Hello' } }] })}\n`;
+    const last = `${JSON.stringify({
+      choices: [],
+      usage: { prompt_tokens: 8, completion_tokens: 2 },
+    })}\n`;
+    const captured: CapturedRequest[] = [];
+    const upstream = http.createServer(async (req, res) => {
+      req.socket.setNoDelay(true);
+      captured.push({ headers: req.headers, body: await readIncoming(req), url: req.url });
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      res.write(first);
+      await delay(NDJSON_GAP_MS);
+      res.end(last);
+    });
+    const port = await listen(upstream);
+    const proxy = await startProxy({ openai: `http://127.0.0.1:${port}` });
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${proxy.daemon.port}/openai/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${proxy.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            messages: [{ role: 'user', content: 'hi' }],
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/x-ndjson');
+      const timed = await readTimed(response);
+      expect(timed.firstChunk).toContain('Hello');
+      expect(timed.firstChunk).not.toContain('prompt_tokens');
+      expect(timed.gapMs).toBeGreaterThanOrEqual(200);
+      expect(captured[0]?.body).not.toContain('"stream"');
+
+      const store = openStore(proxy.home);
+      const rows = store.listUsage({ limit: 10 });
+      store.close();
+      expect(rows[0]).toMatchObject({
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        inputTokens: 8,
+        outputTokens: 2,
+        costSource: 'usage',
+        status: 'ok',
+      });
+    } finally {
+      await proxy.close();
+      await closeServer(upstream);
+    }
+  });
+
+  it('buffers an Ollama native response when stream is false', async () => {
+    const upstream = await startOllamaUpstream();
+    const proxy = await startProxy({ ollama: `http://127.0.0.1:${upstream.port}` });
+    try {
+      const started = performance.now();
+      const response = await fetch(`http://127.0.0.1:${proxy.daemon.port}/ollama/api/generate`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${proxy.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ model: 'llama3.1', prompt: 'hi', stream: false }),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/json');
+      const timed = await readTimed(response);
+      expect(timed.text).toContain('once');
+      expect(timed.gapMs).toBeLessThan(150);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(250);
+
+      const store = openStore(proxy.home);
+      const rows = store.listUsage({ limit: 10 });
+      store.close();
+      expect(rows[0]).toMatchObject({
+        provider: 'ollama',
+        model: 'llama3.1',
+        inputTokens: 2,
+        outputTokens: 3,
+        costSource: 'usage',
+        status: 'ok',
+      });
+    } finally {
+      await proxy.close();
+      await upstream.close();
+    }
+  });
 });
+
+const NDJSON_GAP_MS = 300;
+
+interface CapturedRequest {
+  headers: http.IncomingHttpHeaders;
+  body: string;
+  url: string | undefined;
+}
+
+async function startProxy(upstreams: Partial<Record<ProviderId, string>>): Promise<{
+  home: string;
+  daemon: Awaited<ReturnType<typeof createDaemon>>;
+  token: string;
+  close: () => Promise<void>;
+}> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-'));
+  const keystore = new MemoryKeyStore();
+  await keystore.set('openai', 'sk-provider-test-key');
+  await keystore.set('anthropic', 'sk-ant-provider-test');
+  await keystore.set('openrouter', 'sk-or-provider-test-key');
+  const daemon = await createDaemon({ home, port: 0, keystore, upstreams });
+  const store = openStore(home);
+  const created = store.createApp('demo');
+  store.close();
+  return {
+    home,
+    daemon,
+    token: created.token,
+    close: async () => {
+      await daemon.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+function startOllamaUpstream(): Promise<{
+  port: number;
+  captured: CapturedRequest[];
+  close: () => Promise<void>;
+}> {
+  const captured: CapturedRequest[] = [];
+  const server = http.createServer(async (req, res) => {
+    req.socket.setNoDelay(true);
+    const body = await readIncoming(req);
+    captured.push({ headers: req.headers, body, url: req.url });
+    let stream: boolean | undefined;
+    try {
+      stream = (JSON.parse(body) as { stream?: boolean }).stream;
+    } catch {
+      stream = undefined;
+    }
+    if (stream === false) {
+      const payload = JSON.stringify({
+        model: 'llama3.1',
+        message: { role: 'assistant', content: 'once' },
+        done: true,
+        prompt_eval_count: 2,
+        eval_count: 3,
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write(payload.slice(0, 12));
+      await delay(NDJSON_GAP_MS);
+      res.end(payload.slice(12));
+      return;
+    }
+    const first = `${JSON.stringify({
+      model: 'llama3.1',
+      message: { role: 'assistant', content: 'Hello' },
+      done: false,
+    })}\n`;
+    const last = `${JSON.stringify({
+      model: 'llama3.1',
+      message: { role: 'assistant', content: '' },
+      done: true,
+      prompt_eval_count: 9,
+      eval_count: 5,
+    })}\n`;
+    // `/api/generate` is labeled JSON on purpose, so a passing stream proves the
+    // missing `stream` field is what opened the pipe. `/api/chat` uses NDJSON.
+    const contentType = req.url === '/api/generate' ? 'application/json' : 'application/x-ndjson';
+    res.writeHead(200, { 'content-type': contentType });
+    res.write(first);
+    await delay(NDJSON_GAP_MS);
+    res.end(last);
+  });
+  return listen(server).then((port) => ({
+    port,
+    captured,
+    close: () => closeServer(server),
+  }));
+}
+
+function postRaw(
+  port: number,
+  requestPath: string,
+  headers: http.OutgoingHttpHeaders,
+  body: string,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, path: requestPath, method: 'POST', headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (headers.expect) {
+      req.once('continue', () => req.end(body));
+      req.flushHeaders();
+      return;
+    }
+    req.end(body);
+  });
+}
+
+async function readTimed(response: Response): Promise<{
+  text: string;
+  firstChunk: string;
+  gapMs: number;
+}> {
+  if (!response.body) throw new Error('missing response body');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let firstChunk = '';
+  let firstAt = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value, { stream: true });
+    if (!firstChunk && chunk) {
+      firstChunk = chunk;
+      firstAt = performance.now();
+    }
+    text += chunk;
+  }
+  text += decoder.decode();
+  return { text, firstChunk, gapMs: firstAt === 0 ? 0 : performance.now() - firstAt };
+}
+
+function listen(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('upstream failed to bind'));
+        return;
+      }
+      resolve(address.port);
+    });
+  });
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}
+
+async function readIncoming(req: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
