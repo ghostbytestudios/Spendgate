@@ -26,7 +26,9 @@ fired. The body is not logged.
 ## What leaves the machine
 
 The forwarded request goes to the provider you configured (or to Ollama on `127.0.0.1`). Spndr does
-not add analytics, and it does not phone home.
+not add analytics, and it does not phone home. The dashboard session cookie, `Origin`, `Referer`, and
+`Sec-Fetch-*` are removed first. The app token is replaced with that provider's key and is not sent
+upstream.
 
 `SPNDR_UPSTREAM_OPENAI`, `SPNDR_UPSTREAM_ANTHROPIC`, `SPNDR_UPSTREAM_OPENROUTER`, and
 `SPNDR_UPSTREAM_OLLAMA` replace that provider's base URL. The daemon logs a warning when one is set,

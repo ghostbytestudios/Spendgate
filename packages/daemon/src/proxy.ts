@@ -1,15 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import {
+  classifyEndpoint,
   estimateRequest,
   extractUsage,
   formatUsd,
+  isRecord,
   microsToUsd,
   priceTokens,
   PROVIDERS,
   redact,
   UsageAccumulator,
+  usdToMicros,
   type CapDecision,
+  type EndpointKind,
   type KeyStore,
   type PricingTable,
   type ProviderId,
@@ -18,6 +22,7 @@ import {
   type UsageEstimate,
 } from '@spndr/core';
 import { prepareBody } from './body.js';
+import { applyOutputLimit, isGenerationRequest, quoteCappedGeneration } from './output-limit.js';
 import { errorBody, hasRequestBody, headerValue, readBody, sendJson } from './http.js';
 import type { ApprovalQueue } from './approvals.js';
 import type { EventHub } from './events.js';
@@ -32,26 +37,46 @@ const STREAM_IDLE_MS = 10 * 60 * 1000;
 const REQUEST_HARD_MS = 10 * 60 * 1000;
 /** Wall-clock cap for a stream that keeps making progress. */
 const STREAM_HARD_MS = 30 * 60 * 1000;
-
+/**
+ * Hop-by-hop response headers, plus content-encoding and content-length.
+ * Fetch has already decoded the body, so those two no longer describe the bytes.
+ * Anything named by Connection is dropped as well.
+ */
 const RESPONSE_DROP = new Set([
   'connection',
   'keep-alive',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
   'content-encoding',
   'content-length',
-  'upgrade',
-  'trailer',
 ]);
+/**
+ * Headers that must not reach the provider. Node's fetch rejects Keep-Alive,
+ * Upgrade, Expect, Transfer-Encoding, and a Content-Length that does not match
+ * the body we re-send, and turns that rejection into a 502. Connection names
+ * further hop-by-hop headers. Cookie, Origin, Referer, and Sec-Fetch-* stay on
+ * this machine. The client's Spndr token is replaced with the provider key.
+ */
 const REQUEST_DROP = new Set([
-  'host',
   'connection',
-  'content-length',
+  'keep-alive',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
+  'expect',
+  'host',
+  'content-length',
+  'cookie',
+  'origin',
+  'referer',
   'authorization',
   'x-api-key',
-  'proxy-authorization',
-  'proxy-authenticate',
 ]);
+/** Ollama streams NDJSON from these paths when `stream` is omitted. */
+const OLLAMA_NATIVE_STREAMS = new Set(['/api/chat', '/api/generate']);
 
 export interface ProxyContext {
   store: Store;
@@ -127,14 +152,59 @@ export async function proxyRequest(
     return;
   }
 
-  const prepared = prepareBody(route.provider, raw, headerValue(req.headers['content-type']));
-  const estimate = estimateRequest(
+  const prepared = prepareBody(
+    route.provider,
+    raw,
+    headerValue(req.headers['content-type']),
+    route.rest,
+  );
+  const endpoint = classifyEndpoint(route.provider, req.method, route.rest);
+  const draft = estimateRequest(
     route.provider,
     prepared.json,
     prepared.raw.length,
     context.pricing,
   );
+  let estimate: UsageEstimate =
+    endpoint === 'readonly'
+      ? { model: draft.model, inputTokens: 0, outputTokens: 0, costMicros: 0 }
+      : draft;
   const info = PROVIDERS[route.provider];
+  const rule = context.store.getApprovalRule(app.id);
+  if (endpoint === 'unpriced' && !rule) {
+    context.store.insertUsage(
+      usageFrom(app, route.provider, estimate, requestId, {
+        status: 'rejected',
+        httpStatus: 403,
+        costMicros: 0,
+        costSource: 'none',
+        inputTokens: 0,
+        outputTokens: 0,
+      }),
+    );
+    context.logger.info(
+      `rejected provider=${route.provider} app=${app.name} path=${route.rest} reason=endpoint_not_priceable request=${requestId}`,
+    );
+    context.events.publish({
+      type: 'request.rejected',
+      at: new Date().toISOString(),
+      app: app.name,
+      provider: route.provider,
+      reason: 'endpoint_not_priceable',
+      requestId,
+    });
+    const method = req.method ?? 'POST';
+    sendJson(
+      res,
+      403,
+      errorBody(
+        'endpoint_not_priceable',
+        `Spndr does not price ${method} ${route.rest} for ${info.label}. Priced calls are chat completions, responses, and embeddings (Ollama chat, generate, and embeddings too). This request was refused. Set an approval rule to hold paths like this for review. Read-only GETs such as /models stay allowed.`,
+        { method, path: route.rest, provider: route.provider },
+      ),
+    );
+    return;
+  }
   let providerKey: string | null = null;
   if (info.auth !== 'none') {
     providerKey = await context.keystore.get(route.provider);
@@ -161,11 +231,43 @@ export async function proxyRequest(
     }
   }
 
+  const capApplies = app.dailyMicros !== null || app.monthlyMicros !== null;
+  const generation = endpoint === 'priced' && isGenerationRequest(route.rest, prepared.json);
+  const jsonBody = isRecord(prepared.json) ? prepared.json : null;
+  const unchecked =
+    capApplies && generation && jsonBody === null
+      ? estimateAtModelMax(context.pricing, route.provider, draft)
+      : draft;
   const reservation = context.store.tryReserve({
     appId: app.id,
-    estimateMicros: estimate.costMicros,
+    estimateMicros: endpoint === 'readonly' ? 0 : unchecked.costMicros,
     now: context.now(),
+    ...(capApplies && generation && jsonBody
+      ? {
+          quote: (remainingMicros: number) =>
+            quoteCappedGeneration(
+              context.pricing,
+              route.provider,
+              jsonBody,
+              draft,
+              remainingMicros,
+            ),
+        }
+      : {}),
   });
+  if (endpoint !== 'readonly') {
+    estimate = {
+      model: draft.model,
+      inputTokens: draft.inputTokens,
+      outputTokens: reservation.outputTokens ?? unchecked.outputTokens,
+      costMicros: reservation.estimateMicros,
+    };
+  }
+  if (reservation.ok && reservation.rewrite && jsonBody && reservation.outputTokens !== undefined) {
+    applyOutputLimit(route.provider, route.rest, jsonBody, reservation.outputTokens);
+    prepared.raw = Buffer.from(JSON.stringify(jsonBody));
+  }
+
   if (!reservation.ok) {
     context.store.insertUsage(
       usageFrom(app, route.provider, estimate, requestId, {
@@ -190,9 +292,8 @@ export async function proxyRequest(
     return;
   }
 
-  const reservationId = reservation.reservationId;
-  if (!reservationId) throw new Error('missing reservation');
-
+  const reservationId = reservation.reservationId ?? '';
+  const streaming = requestStreams(route, prepared.json, prepared.stream);
   let abortReason: AbortReason | null = null;
   let approvalId: string | null = null;
   let controller: AbortController | undefined;
@@ -204,7 +305,6 @@ export async function proxyRequest(
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = undefined;
   };
-
   const onDisconnect = (): void => {
     if (res.writableEnded || res.writableFinished) return;
     if (!abortReason) abortReason = 'client';
@@ -213,7 +313,6 @@ export async function proxyRequest(
     if (req.socket && !req.socket.destroyed) req.socket.destroy();
   };
   res.on('close', onDisconnect);
-
   const touch = (): void => {
     if (abortReason) return;
     if (idleTimer) clearTimeout(idleTimer);
@@ -222,78 +321,92 @@ export async function proxyRequest(
         if (!abortReason) abortReason = 'timeout';
         controller?.abort();
       },
-      idleMs(context, prepared.stream),
+      idleMs(context, streaming),
     );
   };
 
   try {
-    const rule = context.store.getApprovalRule(app.id);
-    if (rule && estimate.costMicros > rule.aboveMicros) {
-      const approval = context.store.createApproval({
-        appId: app.id,
-        appName: app.name,
-        provider: route.provider,
-        model: estimate.model,
-        estimateMicros: estimate.costMicros,
-        timeoutMs: rule.timeoutMs,
-        now: context.now(),
-      });
-      context.events.publish({
-        type: 'approval.requested',
-        at: approval.createdAt,
-        id: approval.id,
-        app: app.name,
-        provider: route.provider,
-        model: estimate.model,
-        estimateMicros: estimate.costMicros,
-        expiresAt: approval.expiresAt,
-      });
-      approvalId = approval.id;
-      const pending = context.approvals.hold(approval.id, rule.timeoutMs);
-      if (abortReason === 'client' || res.destroyed) {
-        context.approvals.decide(approval.id, 'denied');
-      }
-      const decision = await pending;
-      approvalId = null;
-      const clientLeft = abortReason === 'client' || res.destroyed;
-      const status = clientLeft
-        ? 'denied'
-        : decision === 'allowed'
-          ? 'allowed'
-          : decision === 'denied'
-            ? 'denied'
-            : 'expired';
-      context.store.resolveApproval(approval.id, status);
-      context.events.publish({
-        type: 'approval.resolved',
-        at: new Date().toISOString(),
-        id: approval.id,
-        app: app.name,
-        decision: status,
-      });
-      if (decision !== 'allowed' || clientLeft) {
-        releaseRejected(context, reservationId, app, route.provider, estimate, requestId, {
-          httpStatus: clientLeft ? 499 : 403,
-          costMicros: 0,
-          costSource: 'none',
-          inputTokens: 0,
-          outputTokens: 0,
+    try {
+      const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
+      const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
+      if (rule && approvalReason) {
+        const approval = context.store.createApproval({
+          appId: app.id,
+          appName: app.name,
+          provider: route.provider,
+          model: estimate.model,
+          estimateMicros: estimate.costMicros,
+          timeoutMs: rule.timeoutMs,
+          now: context.now(),
         });
-        if (!clientLeft) {
-          sendJson(
-            res,
-            403,
-            errorBody(
-              decision === 'expired' ? 'approval_expired' : 'approval_denied',
-              decision === 'expired'
-                ? `No one approved this ${info.label} request before the timeout, so Spndr denied it.`
-                : `This ${info.label} request was denied.`,
-              { approvalId: approval.id, app: app.name },
-            ),
-          );
+        context.events.publish({
+          type: 'approval.requested',
+          at: approval.createdAt,
+          id: approval.id,
+          app: app.name,
+          provider: route.provider,
+          model: estimate.model,
+          estimateMicros: estimate.costMicros,
+          expiresAt: approval.expiresAt,
+        });
+        approvalId = approval.id;
+        const pending = context.approvals.hold(approval.id, rule.timeoutMs);
+        if (abortReason === 'client' || res.destroyed) {
+          context.approvals.decide(approval.id, 'denied');
         }
-        return;
+        const decision = await pending;
+        approvalId = null;
+        const clientLeft = abortReason === 'client' || res.destroyed;
+        const status = clientLeft
+          ? 'denied'
+          : decision === 'allowed'
+            ? 'allowed'
+            : decision === 'denied'
+              ? 'denied'
+              : 'expired';
+        context.store.resolveApproval(approval.id, status);
+        context.events.publish({
+          type: 'approval.resolved',
+          at: new Date().toISOString(),
+          id: approval.id,
+          app: app.name,
+          decision: status,
+        });
+        if (decision !== 'allowed' || clientLeft) {
+          releaseRejected(context, reservationId, app, route.provider, estimate, requestId, {
+            httpStatus: clientLeft ? 499 : 403,
+            costMicros: 0,
+            costSource: 'none',
+            inputTokens: 0,
+            outputTokens: 0,
+          });
+          if (!clientLeft) {
+            sendJson(
+              res,
+              403,
+              errorBody(
+                decision === 'expired' ? 'approval_expired' : 'approval_denied',
+                approvalDenialMessage(
+                  decision === 'expired' ? 'expired' : 'denied',
+                  approvalReason,
+                  info.label,
+                  estimate.model,
+                  route.rest,
+                ),
+                { approvalId: approval.id, app: app.name, reason: approvalReason },
+              ),
+            );
+          }
+          return;
+        }
       }
+    } catch (error) {
+      try {
+        context.store.release(reservationId);
+      } catch {
+        // The hold was already released, or the database is closing.
+      }
+      throw error;
     }
 
     if (abortReason === 'client' || res.destroyed) {
@@ -314,111 +427,118 @@ export async function proxyRequest(
         if (!abortReason) abortReason = 'timeout';
         controller?.abort();
       },
-      hardMs(context, prepared.stream),
+      hardMs(context, streaming),
     );
     touch();
 
-    const upstreamUrl = joinUpstream(
-      context.upstreams[route.provider],
-      route.rest,
-      req.url ?? route.rest,
-    );
-    const headers = buildUpstreamHeaders(req, route.provider, providerKey);
-    upstreamCalled = true;
-    const upstream = await context.fetchImpl(upstreamUrl, {
-      method: req.method,
-      headers,
-      body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
-      signal: controller.signal,
-    });
-    touch();
-    const observed = await pipeUpstream(
-      upstream,
-      res,
-      prepared.stream,
-      controller.signal,
-      touch,
-      pauseIdle,
-      progress,
-    );
-    const settled = settleCost(
-      context.pricing,
-      route.provider,
-      estimate,
-      observed,
-      upstream.status,
-    );
-    context.store.settle({
-      reservationId,
-      ...usageFrom(app, route.provider, estimate, requestId, {
-        status: upstream.status >= 400 ? 'error' : 'ok',
-        httpStatus: upstream.status,
-        ...settled,
-      }),
-    });
-    context.logger.info(
-      `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${upstream.status} costMicros=${settled.costMicros} request=${requestId}`,
-    );
-    publishUsage(context, app.name, route.provider, estimate.model, requestId, {
-      ...settled,
-      status: upstream.status >= 400 ? 'error' : 'ok',
-      httpStatus: upstream.status,
-    });
-  } catch (error) {
-    if (!upstreamCalled) {
-      context.store.release(reservationId);
-      throw error;
-    }
-    if (!abortReason && (res.destroyed || !res.writable)) abortReason = 'client';
-    const httpStatus = abortReason === 'client' ? 499 : abortReason === 'timeout' ? 504 : 502;
-    const message =
-      abortReason === 'client'
-        ? `Client abort (499) before the ${info.label} response finished.`
-        : abortReason === 'timeout'
-          ? `The ${info.label} request timed out.`
-          : error instanceof Error
-            ? error.message
-            : 'The upstream request failed.';
-    const settled = settleInterrupted(context.pricing, route.provider, estimate, progress);
     try {
+      const upstreamUrl = joinUpstream(
+        context.upstreams[route.provider],
+        route.rest,
+        req.url ?? route.rest,
+      );
+      const headers = buildUpstreamHeaders(req, route.provider, providerKey);
+      upstreamCalled = true;
+      const upstream = await context.fetchImpl(upstreamUrl, {
+        method: req.method,
+        headers,
+        body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
+        signal: controller.signal,
+      });
+      touch();
+      const observed = await pipeUpstream(
+        upstream,
+        res,
+        streaming,
+        controller.signal,
+        touch,
+        pauseIdle,
+        progress,
+      );
+      const settled =
+        endpoint === 'readonly'
+          ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
+          : settleCost(context.pricing, route.provider, estimate, observed, upstream.status);
+      if (!reservationId) throw new Error('missing reservation');
       context.store.settle({
         reservationId,
         ...usageFrom(app, route.provider, estimate, requestId, {
-          status: 'error',
-          httpStatus,
+          status: upstream.status >= 400 ? 'error' : 'ok',
+          httpStatus: upstream.status,
           ...settled,
         }),
       });
-    } catch {
-      context.store.release(reservationId);
-    }
-    const line = `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${httpStatus} costMicros=${settled.costMicros} request=${requestId} ${redact(message)}`;
-    if (abortReason === 'client') context.logger.info(line);
-    else context.logger.error(line);
-    publishUsage(context, app.name, route.provider, estimate.model, requestId, {
-      ...settled,
-      status: 'error',
-      httpStatus,
-    });
-    if (abortReason === 'client') {
-      if (!res.destroyed) res.destroy();
-    } else if (!res.headersSent && !res.destroyed) {
-      sendJson(
-        res,
-        httpStatus,
-        errorBody(
-          abortReason === 'timeout' ? 'upstream_timeout' : 'upstream_unreachable',
-          redact(message),
-          {
-            provider: route.provider,
-          },
-        ),
+      context.logger.info(
+        `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${upstream.status} costMicros=${settled.costMicros} request=${requestId}`,
       );
-    } else if (!res.writableEnded && !res.destroyed) {
-      try {
-        res.end();
-      } catch {
-        // The socket is already gone.
+      publishUsage(context, app.name, route.provider, estimate.model, requestId, {
+        ...settled,
+        status: upstream.status >= 400 ? 'error' : 'ok',
+        httpStatus: upstream.status,
+      });
+    } catch (error) {
+      if (!upstreamCalled) {
+        try {
+          context.store.release(reservationId);
+        } catch {
+          // The hold was already released, or the database is closing.
+        }
+        throw error;
+      }
+      if (!abortReason && (res.destroyed || !res.writable)) abortReason = 'client';
+      const httpStatus = abortReason === 'client' ? 499 : abortReason === 'timeout' ? 504 : 502;
+      const message =
+        abortReason === 'client'
+          ? `Client abort (499) before the ${info.label} response finished.`
+          : abortReason === 'timeout'
+            ? `The ${info.label} request timed out.`
+            : error instanceof Error
+              ? error.message
+              : 'The upstream request failed.';
+      const settled =
+        endpoint === 'readonly'
+          ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
+          : settleInterrupted(context.pricing, route.provider, estimate, progress);
+      if (reservationId) {
+        try {
+          context.store.settle({
+            reservationId,
+            ...usageFrom(app, route.provider, estimate, requestId, {
+              status: 'error',
+              httpStatus,
+              ...settled,
+            }),
+          });
+        } catch {
+          context.store.release(reservationId);
+        }
+      }
+      const line = `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${httpStatus} costMicros=${settled.costMicros} request=${requestId} ${redact(message)}`;
+      if (abortReason === 'client') context.logger.info(line);
+      else context.logger.error(line);
+      publishUsage(context, app.name, route.provider, estimate.model, requestId, {
+        ...settled,
+        status: 'error',
+        httpStatus,
+      });
+      if (abortReason === 'client') {
+        if (!res.destroyed) res.destroy();
+      } else if (!res.headersSent && !res.destroyed) {
+        sendJson(
+          res,
+          httpStatus,
+          errorBody(
+            abortReason === 'timeout' ? 'upstream_timeout' : 'upstream_unreachable',
+            redact(message),
+            { provider: route.provider },
+          ),
+        );
+      } else if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // The socket is already gone.
+        }
       }
     }
   } finally {
@@ -429,16 +549,17 @@ export async function proxyRequest(
   }
 }
 
-function idleMs(context: ProxyContext, stream: boolean): number {
-  return stream
-    ? (context.streamTimeoutMs ?? STREAM_IDLE_MS)
-    : (context.requestTimeoutMs ?? REQUEST_IDLE_MS);
-}
-
-function hardMs(context: ProxyContext, stream: boolean): number {
-  return stream
-    ? (context.streamHardTimeoutMs ?? STREAM_HARD_MS)
-    : (context.requestHardTimeoutMs ?? REQUEST_HARD_MS);
+function estimateAtModelMax(
+  pricing: PricingTable,
+  provider: ProviderId,
+  draft: UsageEstimate,
+): UsageEstimate {
+  const outputTokens = pricing.maxOutputFor(provider, draft.model);
+  return {
+    ...draft,
+    outputTokens,
+    costMicros: priceTokens(pricing, provider, draft.model, draft.inputTokens, outputTokens),
+  };
 }
 
 function extractAppToken(req: IncomingMessage): string | null {
@@ -457,8 +578,9 @@ function buildUpstreamHeaders(
   key: string | null,
 ): Headers {
   const headers = new Headers();
+  const listed = connectionTargets(req.headers.connection);
   for (const [name, value] of Object.entries(req.headers)) {
-    if (REQUEST_DROP.has(name.toLowerCase()) || value === undefined) continue;
+    if (value === undefined || dropRequestHeader(name, listed)) continue;
     if (Array.isArray(value)) {
       for (const item of value) headers.append(name, item);
     } else {
@@ -474,6 +596,66 @@ function buildUpstreamHeaders(
   return headers;
 }
 
+function dropRequestHeader(name: string, listed: Set<string>): boolean {
+  const lower = name.toLowerCase();
+  if (REQUEST_DROP.has(lower) || lower.startsWith('proxy-') || lower.startsWith('sec-fetch-')) {
+    return true;
+  }
+  return listed.has(lower);
+}
+
+function dropResponseHeader(name: string, listed: Set<string>): boolean {
+  const lower = name.toLowerCase();
+  if (RESPONSE_DROP.has(lower) || lower.startsWith('proxy-')) return true;
+  return listed.has(lower);
+}
+
+/** Header names listed by Connection. Those headers are hop-by-hop too. */
+function connectionTargets(value: string | string[] | null | undefined): Set<string> {
+  const targets = new Set<string>();
+  if (!value) return targets;
+  const parts = Array.isArray(value) ? value : [value];
+  for (const part of parts) {
+    for (const token of part.split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name) targets.add(name);
+    }
+  }
+  return targets;
+}
+
+/**
+ * Ollama's `/api/chat` and `/api/generate` stream NDJSON unless the client
+ * sets `stream` to false. Every other route streams only when the client asks.
+ */
+function requestStreams(route: ProviderRoute, json: unknown, markedStream: boolean): boolean {
+  if (markedStream) return true;
+  if (route.provider !== 'ollama' || !isRecord(json) || json.stream === false) return false;
+  const path = route.rest.replace(/\/+$/, '') || '/';
+  return OLLAMA_NATIVE_STREAMS.has(path);
+}
+
+function contentTypeStreams(contentType: string): boolean {
+  const type = contentType.toLowerCase();
+  return (
+    type.includes('text/event-stream') ||
+    type.includes('application/x-ndjson') ||
+    type.includes('application/ndjson')
+  );
+}
+
+function idleMs(context: ProxyContext, stream: boolean): number {
+  return stream
+    ? (context.streamTimeoutMs ?? STREAM_IDLE_MS)
+    : (context.requestTimeoutMs ?? REQUEST_IDLE_MS);
+}
+
+function hardMs(context: ProxyContext, stream: boolean): number {
+  return stream
+    ? (context.streamHardTimeoutMs ?? STREAM_HARD_MS)
+    : (context.requestHardTimeoutMs ?? REQUEST_HARD_MS);
+}
+
 async function pipeUpstream(
   upstream: Response,
   res: ServerResponse,
@@ -484,10 +666,11 @@ async function pipeUpstream(
   progress: UpstreamProgress,
 ): Promise<TokenUsage | null> {
   const contentType = upstream.headers.get('content-type') ?? '';
-  const stream = clientAskedForStream || contentType.includes('text/event-stream');
+  const stream = clientAskedForStream || contentTypeStreams(contentType);
   if (!res.headersSent) {
+    const listed = connectionTargets(upstream.headers.get('connection'));
     for (const [key, value] of upstream.headers) {
-      if (RESPONSE_DROP.has(key.toLowerCase())) continue;
+      if (dropResponseHeader(key, listed)) continue;
       res.setHeader(key, value);
     }
     res.writeHead(upstream.status);
@@ -658,10 +841,39 @@ function tokensFromBytes(bytes: number): number {
   return Math.ceil(bytes / 4);
 }
 
+function observedCost(
+  pricing: PricingTable,
+  provider: ProviderId,
+  estimate: UsageEstimate,
+  observed: TokenUsage,
+): number {
+  const fromTokens = priceTokens(
+    pricing,
+    provider,
+    estimate.model,
+    observed.inputTokens,
+    observed.outputTokens,
+    {
+      cacheCreationInputTokens: observed.cacheCreationInputTokens,
+      cacheReadInputTokens: observed.cacheReadInputTokens,
+    },
+  );
+  if (
+    provider === 'openrouter' &&
+    observed.costUsd !== undefined &&
+    Number.isFinite(observed.costUsd) &&
+    observed.costUsd >= 0
+  ) {
+    return usdToMicros(observed.costUsd);
+  }
+  return fromTokens;
+}
+
 /**
- * A call that reached the provider is never settled at zero. Partial usage
- * wins. Otherwise charge the reserved estimate, and more when the bytes
- * already streamed imply a larger output than that estimate.
+ * A priced call that reached the provider is never settled at zero. Partial
+ * usage wins. Otherwise charge the reserved estimate, and more when the bytes
+ * already streamed imply a larger output than that estimate. Read-only calls
+ * stay at zero.
  */
 function settleInterrupted(
   pricing: PricingTable,
@@ -675,17 +887,11 @@ function settleInterrupted(
   costSource: 'usage' | 'estimate';
 } {
   const observed = progress.usage;
-  if (observed && (observed.inputTokens > 0 || observed.outputTokens > 0)) {
+  if (observed && sawUsage(observed)) {
     return {
       inputTokens: observed.inputTokens,
       outputTokens: observed.outputTokens,
-      costMicros: priceTokens(
-        pricing,
-        provider,
-        estimate.model,
-        observed.inputTokens,
-        observed.outputTokens,
-      ),
+      costMicros: observedCost(pricing, provider, estimate, observed),
       costSource: 'usage',
     };
   }
@@ -698,6 +904,16 @@ function settleInterrupted(
     costMicros: Math.max(estimate.costMicros, priced),
     costSource: 'estimate',
   };
+}
+
+function sawUsage(usage: TokenUsage): boolean {
+  return (
+    usage.inputTokens > 0 ||
+    usage.outputTokens > 0 ||
+    usage.cacheCreationInputTokens > 0 ||
+    usage.cacheReadInputTokens > 0 ||
+    (usage.costUsd !== undefined && usage.costUsd > 0)
+  );
 }
 
 function settleCost(
@@ -716,13 +932,7 @@ function settleCost(
     return {
       inputTokens: observed.inputTokens,
       outputTokens: observed.outputTokens,
-      costMicros: priceTokens(
-        pricing,
-        provider,
-        estimate.model,
-        observed.inputTokens,
-        observed.outputTokens,
-      ),
+      costMicros: observedCost(pricing, provider, estimate, observed),
       costSource: 'usage',
     };
   }
@@ -817,6 +1027,41 @@ function publishUsage(
     httpStatus: settled.httpStatus,
     requestId,
   });
+}
+
+function approvalHoldReason(
+  endpoint: EndpointKind,
+  knownModel: boolean,
+  estimateMicros: number,
+  rule: { aboveMicros: number } | null,
+): 'unpriced_endpoint' | 'unknown_model' | 'over_threshold' | null {
+  if (!rule) return null;
+  if (endpoint === 'unpriced') return 'unpriced_endpoint';
+  if (endpoint === 'priced' && !knownModel) return 'unknown_model';
+  if (estimateMicros > rule.aboveMicros) return 'over_threshold';
+  return null;
+}
+
+function approvalDenialMessage(
+  decision: 'denied' | 'expired',
+  reason: 'unpriced_endpoint' | 'unknown_model' | 'over_threshold',
+  label: string,
+  model: string,
+  path: string,
+): string {
+  if (reason === 'unpriced_endpoint') {
+    return decision === 'expired'
+      ? `No one approved this unpriced ${label} call to ${path} before the timeout, so Spndr denied it.`
+      : `This unpriced ${label} call to ${path} was denied.`;
+  }
+  if (reason === 'unknown_model') {
+    return decision === 'expired'
+      ? `No one approved the unknown model ${model} before the timeout, so Spndr denied it. Unknown models are priced at the most expensive known rate until then.`
+      : `The unknown model ${model} was denied.`;
+  }
+  return decision === 'expired'
+    ? `No one approved this ${label} request before the timeout, so Spndr denied it.`
+    : `This ${label} request was denied.`;
 }
 
 function capBody(appName: string, decision: Extract<CapDecision, { ok: false }>): unknown {

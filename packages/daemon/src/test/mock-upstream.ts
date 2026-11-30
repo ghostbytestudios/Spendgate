@@ -8,12 +8,22 @@ export interface CapturedRequest {
   body: string;
 }
 
+export interface MockResponse {
+  status?: number;
+  contentType?: string;
+  body: string;
+}
+
 export type MockHandler = (
   request: CapturedRequest,
   res: http.ServerResponse,
 ) => Promise<void> | void;
 
-export async function startMock(options?: { holdFirst?: boolean; handle?: MockHandler }): Promise<{
+export async function startMock(options?: {
+  holdFirst?: boolean;
+  respond?: (request: CapturedRequest) => MockResponse | undefined;
+  handle?: MockHandler;
+}): Promise<{
   url: string;
   requests: CapturedRequest[];
   release: () => void;
@@ -34,10 +44,20 @@ export async function startMock(options?: { holdFirst?: boolean; handle?: MockHa
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
     const body = Buffer.concat(chunks).toString('utf8');
-    requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+    const captured = { method: req.method, url: req.url, headers: req.headers, body };
+    requests.push(captured);
     if (held && requests.length === 1) await held;
     if (options?.handle) {
-      await options.handle(requests[requests.length - 1]!, res);
+      await options.handle(captured, res);
+      return;
+    }
+
+    const custom = options?.respond?.(captured);
+    if (custom) {
+      res.writeHead(custom.status ?? 200, {
+        'content-type': custom.contentType ?? 'application/json',
+      });
+      res.end(custom.body);
       return;
     }
 

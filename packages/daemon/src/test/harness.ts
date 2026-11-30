@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDaemon, type DaemonHandle } from '@spndr/daemon';
 import { MemoryKeyStore, openStore, type ProviderId } from '@spndr/core';
-import { startMock, type MockHandler } from './mock-upstream.js';
+import {
+  startMock,
+  type CapturedRequest,
+  type MockHandler,
+  type MockResponse,
+} from './mock-upstream.js';
 
 export async function startFixture(options?: {
   holdFirst?: boolean;
@@ -12,6 +17,7 @@ export async function startFixture(options?: {
   streamTimeoutMs?: number;
   requestHardTimeoutMs?: number;
   streamHardTimeoutMs?: number;
+  respond?: (request: CapturedRequest) => MockResponse | undefined;
   handle?: MockHandler;
 }): Promise<{
   home: string;
@@ -21,7 +27,11 @@ export async function startFixture(options?: {
   close: () => Promise<void>;
 }> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-'));
-  const mock = await startMock({ holdFirst: options?.holdFirst, handle: options?.handle });
+  const mock = await startMock({
+    holdFirst: options?.holdFirst,
+    respond: options?.respond,
+    handle: options?.handle,
+  });
   const keystore = new MemoryKeyStore();
   await keystore.set('openai', 'sk-provider-test-key');
   await keystore.set('anthropic', 'sk-ant-provider-test');

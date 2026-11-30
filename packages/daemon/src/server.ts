@@ -63,6 +63,8 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   const config = ensureConfig(home);
   const port = options.port ?? config.port;
   const store = openStore(home);
+  // Requests do not survive a restart. Rows left by a crash would keep counting.
+  store.discardReservations();
   const keystore = options.keystore ?? createKeyStore(home);
   const pricing = options.pricing ?? loadPricing(home);
   const logger = createLogger(home, { stderr: options.logStderr });

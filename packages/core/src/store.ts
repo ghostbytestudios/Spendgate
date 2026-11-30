@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { decideCap, type CapDecision } from './caps.js';
 import { SpndrError } from './errors.js';
 import { usdToMicros } from './money.js';
-import { databaseFile, ensureHome, RESERVATION_TTL_MS } from './paths.js';
+import { databaseFile, ensureHome, RESERVATION_HEARTBEAT_MS, RESERVATION_TTL_MS } from './paths.js';
 import { type CapPeriod, periodStart } from './period.js';
 import { type ProviderId, ProviderIdSchema } from './providers.js';
 import { generateToken, hashToken } from './tokens.js';
@@ -105,6 +105,15 @@ export interface SettleUsage extends InsertUsage {
   reservationId: string;
 }
 
+/**
+ * Result of pricing a request against the headroom left under the app's caps.
+ * Computed inside the reservation transaction. Must be synchronous and must
+ * not touch this database.
+ */
+export type ReservationQuote =
+  | { ok: true; estimateMicros: number; outputTokens: number; rewrite: boolean }
+  | { ok: false; estimateMicros: number };
+
 const MIGRATION_V1 = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -173,8 +182,14 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
 `;
 
+const MIGRATION_V3 = `
+ALTER TABLE reservations ADD COLUMN expires_at TEXT;
+UPDATE reservations SET expires_at = created_at WHERE expires_at IS NULL;
+`;
+
 export class Store {
   private readonly db: DatabaseSync;
+  private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
 
   constructor(home: string) {
     ensureHome(home);
@@ -188,6 +203,7 @@ export class Store {
   }
 
   close(): void {
+    for (const id of [...this.heartbeats.keys()]) this.disarm(id);
     this.db.close();
   }
 
@@ -277,42 +293,75 @@ export class Store {
   /**
    * Hold the estimate against the cap. The check and the insert are one
    * transaction so two requests cannot both pass a cap they would share.
+   * `quote`, when set, runs inside that transaction with the micros still
+   * available and chooses the amount to reserve.
    */
-  tryReserve(input: { appId: string; estimateMicros: number; now?: Date }): CapDecision & {
+  tryReserve(input: {
+    appId: string;
+    estimateMicros: number;
+    now?: Date;
+    quote?: (remainingMicros: number) => ReservationQuote;
+  }): CapDecision & {
     reservationId?: string;
+    outputTokens?: number;
+    rewrite?: boolean;
   } {
     const now = input.now ?? new Date();
     let decision: CapDecision = { ok: true, estimateMicros: input.estimateMicros };
     let reservationId = '';
+    let outputTokens: number | undefined;
+    let rewrite = false;
     this.transaction(() => {
       this.db
-        .prepare('DELETE FROM reservations WHERE created_at < ?')
-        .run(new Date(now.getTime() - RESERVATION_TTL_MS).toISOString());
-      const caps = this.capsFor(input.appId);
-      const dailySpent = caps.dailyMicros === null ? 0 : this.spent(input.appId, 'daily', now);
-      const monthlySpent =
-        caps.monthlyMicros === null ? 0 : this.spent(input.appId, 'monthly', now);
-      decision = decideCap({
-        dailyCapMicros: caps.dailyMicros,
-        monthlyCapMicros: caps.monthlyMicros,
-        dailySpentMicros: dailySpent,
-        monthlySpentMicros: monthlySpent,
-        estimateMicros: input.estimateMicros,
-      });
-      if (!decision.ok) return;
+        .prepare('DELETE FROM reservations WHERE expires_at IS NULL OR expires_at <= ?')
+        .run(now.toISOString());
+      const room = this.headroom(input.appId, now);
+      if (input.quote) {
+        const visible = Number.isFinite(room.remainingMicros)
+          ? Math.max(0, room.remainingMicros)
+          : room.remainingMicros;
+        const quoted = input.quote(visible);
+        const estimateMicros = Number.isFinite(quoted.estimateMicros) ? quoted.estimateMicros : 0;
+        const affordable = Number.isFinite(room.remainingMicros)
+          ? Math.max(0, room.remainingMicros)
+          : Number.POSITIVE_INFINITY;
+        if (!quoted.ok || estimateMicros < 0 || estimateMicros > affordable) {
+          decision = capRejection(room, estimateMicros);
+          if (decision.ok) {
+            throw new SpndrError('A capped request did not fit and no cap was found.', 'cap');
+          }
+          return;
+        }
+        decision = { ok: true, estimateMicros };
+        outputTokens = quoted.outputTokens;
+        rewrite = quoted.rewrite;
+      } else {
+        decision = decideCap({
+          dailyCapMicros: room.caps.dailyMicros,
+          monthlyCapMicros: room.caps.monthlyMicros,
+          dailySpentMicros: room.dailySpent,
+          monthlySpentMicros: room.monthlySpent,
+          estimateMicros: input.estimateMicros,
+        });
+        if (!decision.ok) return;
+      }
       reservationId = randomUUID();
+      const expiresAt = new Date(now.getTime() + RESERVATION_TTL_MS).toISOString();
       this.db
         .prepare(
-          'INSERT INTO reservations (id, app_id, estimate_micros, created_at) VALUES (?, ?, ?, ?)',
+          `INSERT INTO reservations (id, app_id, estimate_micros, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(reservationId, input.appId, input.estimateMicros, now.toISOString());
+        .run(reservationId, input.appId, decision.estimateMicros, now.toISOString(), expiresAt);
     });
     if (!decision.ok) return decision;
-    return { ...decision, reservationId };
+    this.armHeartbeat(reservationId);
+    return { ...decision, reservationId, outputTokens, rewrite };
   }
 
   release(reservationId: string): void {
     this.db.prepare('DELETE FROM reservations WHERE id = ?').run(reservationId);
+    this.disarm(reservationId);
   }
 
   settle(input: SettleUsage): void {
@@ -320,6 +369,16 @@ export class Store {
       this.db.prepare('DELETE FROM reservations WHERE id = ?').run(input.reservationId);
       this.insertUsageRow(input);
     });
+    this.disarm(input.reservationId);
+  }
+
+  /**
+   * Drop every reservation. The daemon calls this on startup: requests do not
+   * survive a restart, so rows left by a crash must stop counting immediately.
+   */
+  discardReservations(): void {
+    this.db.prepare('DELETE FROM reservations').run();
+    for (const id of [...this.heartbeats.keys()]) this.disarm(id);
   }
 
   insertUsage(input: InsertUsage): void {
@@ -532,11 +591,12 @@ export class Store {
   private migrate(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     const current = this.schemaVersion();
-    if (current > 2) {
+    if (current > 3) {
       throw new SpndrError('This Spndr database was written by a newer version.', 'schema');
     }
     if (current < 1) this.applyMigration(MIGRATION_V1, 1);
     if (this.schemaVersion() < 2) this.applyMigration(MIGRATION_V2, 2);
+    if (this.schemaVersion() < 3) this.applyMigration(MIGRATION_V3, 3);
     this.expireApprovals(new Date());
   }
 
@@ -607,14 +667,63 @@ export class Store {
          WHERE app_id = ? AND created_at >= ? AND status != 'rejected'`,
       )
       .get(appId, start);
+    // In-flight holds count against the period being checked even when they
+    // were opened on a previous UTC day or month. Usage stays inside the period.
     const reserved = this.db
       .prepare(
         `SELECT COALESCE(SUM(estimate_micros), 0) AS total
          FROM reservations
-         WHERE app_id = ? AND created_at >= ?`,
+         WHERE app_id = ?`,
       )
-      .get(appId, start);
+      .get(appId);
     return integer(asRecord(usage).total, 'spent') + integer(asRecord(reserved).total, 'reserved');
+  }
+
+  private headroom(
+    appId: string,
+    now: Date,
+  ): {
+    caps: { dailyMicros: number | null; monthlyMicros: number | null };
+    dailySpent: number;
+    monthlySpent: number;
+    remainingMicros: number;
+  } {
+    const caps = this.capsFor(appId);
+    const dailySpent = caps.dailyMicros === null ? 0 : this.spent(appId, 'daily', now);
+    const monthlySpent = caps.monthlyMicros === null ? 0 : this.spent(appId, 'monthly', now);
+    let remainingMicros = Number.POSITIVE_INFINITY;
+    if (caps.dailyMicros !== null) {
+      remainingMicros = Math.min(remainingMicros, caps.dailyMicros - dailySpent);
+    }
+    if (caps.monthlyMicros !== null) {
+      remainingMicros = Math.min(remainingMicros, caps.monthlyMicros - monthlySpent);
+    }
+    return { caps, dailySpent, monthlySpent, remainingMicros };
+  }
+
+  private armHeartbeat(id: string): void {
+    this.disarm(id);
+    const timer = setInterval(() => {
+      try {
+        this.touchReservation(id);
+      } catch {
+        this.disarm(id);
+      }
+    }, RESERVATION_HEARTBEAT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.heartbeats.set(id, timer);
+  }
+
+  private disarm(id: string): void {
+    const timer = this.heartbeats.get(id);
+    if (!timer) return;
+    clearInterval(timer);
+    this.heartbeats.delete(id);
+  }
+
+  private touchReservation(id: string, now = new Date()): void {
+    const expiresAt = new Date(now.getTime() + RESERVATION_TTL_MS).toISOString();
+    this.db.prepare('UPDATE reservations SET expires_at = ? WHERE id = ?').run(expiresAt, id);
   }
 
   private insertUsageRow(input: InsertUsage): void {
@@ -740,6 +849,43 @@ function mapUsage(row: unknown): UsageRow {
     requestId: text(record.request_id, 'request_id'),
     createdAt: text(record.created_at, 'created_at'),
   };
+}
+
+function capRejection(
+  room: {
+    caps: { dailyMicros: number | null; monthlyMicros: number | null };
+    dailySpent: number;
+    monthlySpent: number;
+  },
+  estimateMicros: number,
+): CapDecision {
+  const decision = decideCap({
+    dailyCapMicros: room.caps.dailyMicros,
+    monthlyCapMicros: room.caps.monthlyMicros,
+    dailySpentMicros: room.dailySpent,
+    monthlySpentMicros: room.monthlySpent,
+    estimateMicros,
+  });
+  if (!decision.ok) return decision;
+  if (room.caps.dailyMicros !== null) {
+    return {
+      ok: false,
+      period: 'daily',
+      capMicros: room.caps.dailyMicros,
+      spentMicros: room.dailySpent,
+      estimateMicros,
+    };
+  }
+  if (room.caps.monthlyMicros !== null) {
+    return {
+      ok: false,
+      period: 'monthly',
+      capMicros: room.caps.monthlyMicros,
+      spentMicros: room.monthlySpent,
+      estimateMicros,
+    };
+  }
+  return { ok: true, estimateMicros };
 }
 
 function clampLimit(limit: number): number {
