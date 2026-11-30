@@ -1,0 +1,78 @@
+import http from 'node:http';
+
+export interface CapturedRequest {
+  method: string | undefined;
+  url: string | undefined;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+export async function startMock(options?: { holdFirst?: boolean }): Promise<{
+  url: string;
+  requests: CapturedRequest[];
+  release: () => void;
+  close: () => Promise<void>;
+}> {
+  const requests: CapturedRequest[] = [];
+  let releaseHold = (): void => {};
+  const held = options?.holdFirst
+    ? new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      })
+    : null;
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const body = Buffer.concat(chunks).toString('utf8');
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+    if (held && requests.length === 1) await held;
+
+    let stream = false;
+    try {
+      const parsed = JSON.parse(body || '{}') as { stream?: boolean };
+      stream = parsed.stream === true;
+    } catch {
+      stream = false;
+    }
+
+    if (stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: 'SECRET_REPLY_DO_NOT_LOG' } }] })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 7 } })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: 'mock',
+        choices: [{ message: { role: 'assistant', content: 'SECRET_REPLY_DO_NOT_LOG' } }],
+        usage: { prompt_tokens: 11, completion_tokens: 13 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('mock upstream failed to bind');
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    requests,
+    release: () => releaseHold(),
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  };
+}
