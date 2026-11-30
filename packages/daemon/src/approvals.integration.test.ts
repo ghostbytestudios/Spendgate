@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { daemonLogFile, databaseFile, openStore } from '@spndr/core';
-import { postProxy, startFixture } from './test/harness.js';
+import { controlFetch, postProxy, startFixture } from './test/harness.js';
 
 const SECRET_PROMPT = 'SECRET_PROMPT_DO_NOT_LOG';
 
@@ -9,16 +9,13 @@ describe('approvals', () => {
   it('holds a request above the threshold and denies it when nobody answers', async () => {
     const fixture = await startFixture({ dailyUsd: 20 });
     try {
-      const events = await openEvents(fixture.daemon.port);
+      const events = await openEvents(fixture.home, fixture.daemon.port);
       try {
-        const rule = await fetch(
-          `http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`,
-          {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 1 }),
-          },
-        );
+        const rule = await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/approval', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 1 }),
+        });
         expect(rule.status).toBe(200);
 
         const response = await postProxy(
@@ -50,9 +47,9 @@ describe('approvals', () => {
   it('forwards the request after it is allowed without storing the prompt', async () => {
     const fixture = await startFixture({ dailyUsd: 20 });
     try {
-      const events = await openEvents(fixture.daemon.port);
+      const events = await openEvents(fixture.home, fixture.daemon.port);
       try {
-        await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`, {
+        await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/approval', {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 30 }),
@@ -68,15 +65,12 @@ describe('approvals', () => {
             messages: [{ role: 'user', content: SECRET_PROMPT }],
           },
         );
-        const id = await waitForApproval(fixture.daemon.port);
-        const decision = await fetch(
-          `http://127.0.0.1:${fixture.daemon.port}/api/v1/approvals/${id}`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ decision: 'allow' }),
-          },
-        );
+        const id = await waitForApproval(fixture.home, fixture.daemon.port);
+        const decision = await controlFetch(fixture.home, fixture.daemon.port, `/approvals/${id}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ decision: 'allow' }),
+        });
         expect(decision.status).toBe(200);
         const response = await pending;
         expect(response.status).toBe(200);
@@ -120,11 +114,17 @@ function readPersisted(home: string): string {
     .join('\n');
 }
 
-function openEvents(port: number): Promise<{
+function openEvents(
+  home: string,
+  port: number,
+): Promise<{
   until: (needle: string) => Promise<string>;
   cancel: () => Promise<void>;
 }> {
-  return fetch(`http://127.0.0.1:${port}/api/v1/events`).then((response) => {
+  return controlFetch(home, port, '/events').then((response) => {
+    if (response.status !== 200) {
+      throw new Error(`event stream rejected (${response.status})`);
+    }
     const reader = response.body?.getReader();
     if (!reader) throw new Error('missing event stream');
     const decoder = new TextDecoder();
@@ -170,10 +170,10 @@ function readWithTimeout(
   });
 }
 
-async function waitForApproval(port: number): Promise<string> {
+async function waitForApproval(home: string, port: number): Promise<string> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`);
+    const response = await controlFetch(home, port, '/approvals?status=pending');
     const body = (await response.json()) as { approvals: Array<{ id: string }> };
     const id = body.approvals[0]?.id;
     if (id) return id;

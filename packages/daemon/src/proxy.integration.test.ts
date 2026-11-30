@@ -18,7 +18,7 @@ import {
 } from '@spndr/core';
 import { createDaemon, isLoopbackHost, joinUpstream, matchProvider } from '@spndr/daemon';
 import { prepareBody } from './body.js';
-import { postProxy, startFixture } from './test/harness.js';
+import { controlFetch, postProxy, startFixture } from './test/harness.js';
 
 describe('routing', () => {
   it('maps provider prefixes onto upstream paths', () => {
@@ -1130,29 +1130,28 @@ describe('proxy settlement on abort, timeout, and backpressure', () => {
     };
     const fixture = await startFixture({ dailyUsd: 20 });
     try {
-      const rule = await fetch(
-        `http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`,
-        {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 30 }),
-        },
-      );
+      const rule = await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/approval', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 30 }),
+      });
       expect(rule.status).toBe(200);
       const req = openChat(fixture.daemon.port, fixture.token, body, (res) => {
         res.resume();
       });
-      const id = await waitForApproval(fixture.daemon.port);
+      const id = await waitForApproval(fixture.home, fixture.daemon.port);
       req.destroy();
       await waitFor(async () => {
-        const response = await fetch(
-          `http://127.0.0.1:${fixture.daemon.port}/api/v1/approvals?status=denied`,
+        const response = await controlFetch(
+          fixture.home,
+          fixture.daemon.port,
+          '/approvals?status=denied',
         );
         const payload = (await response.json()) as { approvals: Array<{ id: string }> };
         return payload.approvals.some((approval) => approval.id === id);
       });
       expect(fixture.mock.requests).toHaveLength(0);
-      const allow = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/approvals/${id}`, {
+      const allow = await controlFetch(fixture.home, fixture.daemon.port, `/approvals/${id}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ decision: 'allow' }),
@@ -1346,10 +1345,10 @@ function readSlowly(port: number, token: string, body: unknown, pauseMs: number)
   });
 }
 
-async function waitForApproval(port: number): Promise<string> {
+async function waitForApproval(home: string, port: number): Promise<string> {
   let id = '';
   await waitFor(async () => {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`);
+    const response = await controlFetch(home, port, '/approvals?status=pending');
     const payload = (await response.json()) as { approvals: Array<{ id: string }> };
     id = payload.approvals[0]?.id ?? '';
     return id !== '';

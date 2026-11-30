@@ -18,7 +18,7 @@ import {
 import { apiLog, apiRequest, apiUsage } from './client.js';
 import { type Context, emit, ExitCode, fail, makeContext, type RunIo } from './context.js';
 import { daemonStatus, startDaemon, stopDaemon } from './daemon-control.js';
-import { createPairingCode } from '@spndr/daemon';
+import { createPairingCode, revokeSessions } from '@spndr/daemon';
 import { installService, uninstallServiceAt } from './service.js';
 import {
   formatLogRow,
@@ -89,6 +89,7 @@ Examples:
   spndr start
   spndr log --tail 20
   spndr usage --by day
+  spndr sessions revoke
 `,
     );
 
@@ -567,6 +568,21 @@ Examples:
           emit(context, `${decision === 'allow' ? 'Allowed' : 'Denied'} ${id}.`, saved);
         },
       ),
+    );
+
+  const sessions = program.command('sessions').description('Dashboard browser sessions');
+  sessions
+    .command('revoke')
+    .description('End every dashboard session. Browsers have to pair again.')
+    .action(
+      act(context, async () => {
+        const revoked = revokeSessions(context.home);
+        const message =
+          revoked === 0
+            ? 'No dashboard sessions were active.'
+            : `Revoked ${revoked} dashboard session${revoked === 1 ? '' : 's'}. Pair again with: spndr pair`;
+        emit(context, message, { ok: true, revoked });
+      }),
     );
 
   program

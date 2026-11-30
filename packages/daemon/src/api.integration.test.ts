@@ -1,21 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { startFixture } from './test/harness.js';
+import { controlFetch, startFixture } from './test/harness.js';
 
 describe('control API', () => {
   it('serves health, pricing, and an SSE stream of metadata events', async () => {
     const fixture = await startFixture();
     try {
-      const health = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/health`);
+      const health = await controlFetch(fixture.home, fixture.daemon.port, '/health');
       expect(health.status).toBe(200);
       const healthBody = (await health.json()) as { apiVersion: number; pricingVersion: number };
       expect(healthBody.apiVersion).toBe(1);
       expect(healthBody.pricingVersion).toBe(1);
 
-      const pricing = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/pricing`);
+      const pricing = await controlFetch(fixture.home, fixture.daemon.port, '/pricing');
       const pricingBody = (await pricing.json()) as { version: number };
       expect(pricingBody.version).toBe(1);
 
-      const events = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/events`);
+      const events = await controlFetch(fixture.home, fixture.daemon.port, '/events');
       const reader = events.body?.getReader();
       if (!reader) throw new Error('missing event stream');
       const decoder = new TextDecoder();
@@ -27,7 +27,7 @@ describe('control API', () => {
       await read();
       expect(text).toContain('event: hello');
 
-      const created = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/apps`, {
+      const created = await controlFetch(fixture.home, fixture.daemon.port, '/apps', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'cursor' }),

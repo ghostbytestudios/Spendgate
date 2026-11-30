@@ -8,7 +8,7 @@ import {
   priceTokens,
   usdToMicros,
 } from '@spndr/core';
-import { postProxy, startFixture } from './test/harness.js';
+import { controlFetch, postProxy, startFixture } from './test/harness.js';
 import type { CapturedRequest, MockResponse } from './test/mock-upstream.js';
 
 const SECRET_REPLY = 'SECRET_REPLY_DO_NOT_LOG';
@@ -62,14 +62,11 @@ describe('pricing settlement', () => {
   it('holds an unpriced path and an unknown model when an approval rule exists', async () => {
     const fixture = await startFixture({ dailyUsd: 50 });
     try {
-      const rule = await fetch(
-        `http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`,
-        {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ aboveUsd: 1000, timeoutSeconds: 1 }),
-        },
-      );
+      const rule = await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/approval', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ aboveUsd: 1000, timeoutSeconds: 1 }),
+      });
       expect(rule.status).toBe(200);
 
       const known = await postProxy(
@@ -224,14 +221,11 @@ describe('pricing settlement', () => {
   it('forwards an unpriced path once an approval allows it', async () => {
     const fixture = await startFixture({ dailyUsd: 20 });
     try {
-      const rule = await fetch(
-        `http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`,
-        {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ aboveUsd: 1000, timeoutSeconds: 30 }),
-        },
-      );
+      const rule = await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/approval', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ aboveUsd: 1000, timeoutSeconds: 30 }),
+      });
       expect(rule.status).toBe(200);
       const pending = postProxy(
         fixture.daemon.port,
@@ -240,15 +234,12 @@ describe('pricing settlement', () => {
         '/v1/images/generations',
         { model: 'dall-e-3', prompt: 'a cat' },
       );
-      const id = await waitForApproval(fixture.daemon.port);
-      const decision = await fetch(
-        `http://127.0.0.1:${fixture.daemon.port}/api/v1/approvals/${id}`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ decision: 'allow' }),
-        },
-      );
+      const id = await waitForApproval(fixture.home, fixture.daemon.port);
+      const decision = await controlFetch(fixture.home, fixture.daemon.port, `/approvals/${id}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'allow' }),
+      });
       expect(decision.status).toBe(200);
       const response = await pending;
       expect(response.status).toBe(200);
@@ -289,10 +280,10 @@ describe('pricing settlement', () => {
   });
 });
 
-async function waitForApproval(port: number): Promise<string> {
+async function waitForApproval(home: string, port: number): Promise<string> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`);
+    const response = await controlFetch(home, port, '/approvals?status=pending');
     const body = (await response.json()) as { approvals: Array<{ id: string }> };
     const id = body.approvals[0]?.id;
     if (id) return id;
