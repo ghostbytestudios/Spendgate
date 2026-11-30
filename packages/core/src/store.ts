@@ -73,6 +73,19 @@ export interface UsageGroup {
   costMicros: number;
 }
 
+export interface ApprovalRecord {
+  id: string;
+  appId: string;
+  appName: string;
+  provider: string;
+  model: string;
+  estimateMicros: number;
+  status: 'pending' | 'allowed' | 'denied' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt: string | null;
+}
+
 export interface InsertUsage {
   appId: string;
   appName: string;
@@ -136,6 +149,28 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_created_at ON usage (created_at);
 CREATE INDEX IF NOT EXISTS usage_app_created ON usage (app_id, created_at);
 CREATE INDEX IF NOT EXISTS reservations_app ON reservations (app_id, created_at);
+`;
+
+const MIGRATION_V2 = `
+CREATE TABLE IF NOT EXISTS approval_rules (
+  app_id TEXT PRIMARY KEY,
+  above_micros INTEGER NOT NULL CHECK (above_micros >= 0),
+  timeout_ms INTEGER NOT NULL CHECK (timeout_ms >= 1000),
+  FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL,
+  app_name TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  estimate_micros INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'allowed', 'denied', 'expired')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
 `;
 
 export class Store {
@@ -291,6 +326,129 @@ export class Store {
     this.insertUsageRow(input);
   }
 
+  setApprovalRule(appName: string, aboveUsd: number, timeoutMs: number): void {
+    const app = this.requireApp(appName);
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 24 * 60 * 60 * 1000) {
+      throw new SpndrError('Approval timeout must be between 1 second and 24 hours.', 'approval');
+    }
+    const above = usdToMicros(aboveUsd);
+    if (above < 0) throw new SpndrError('The approval threshold cannot be negative.', 'approval');
+    this.db
+      .prepare(
+        `INSERT INTO approval_rules (app_id, above_micros, timeout_ms) VALUES (?, ?, ?)
+         ON CONFLICT(app_id) DO UPDATE SET above_micros = excluded.above_micros, timeout_ms = excluded.timeout_ms`,
+      )
+      .run(app.id, above, timeoutMs);
+  }
+
+  clearApprovalRule(appName: string): boolean {
+    const app = this.requireApp(appName);
+    const result = this.db.prepare('DELETE FROM approval_rules WHERE app_id = ?').run(app.id);
+    return Number(result.changes) > 0;
+  }
+
+  getApprovalRule(appId: string): { aboveMicros: number; timeoutMs: number } | null {
+    const row = this.db
+      .prepare('SELECT above_micros, timeout_ms FROM approval_rules WHERE app_id = ?')
+      .get(appId);
+    if (!row) return null;
+    const record = asRecord(row);
+    return {
+      aboveMicros: integer(record.above_micros, 'above_micros'),
+      timeoutMs: integer(record.timeout_ms, 'timeout_ms'),
+    };
+  }
+
+  getApprovalRuleByName(appName: string): { aboveUsd: number; timeoutMs: number } | null {
+    const app = this.requireApp(appName);
+    const rule = this.getApprovalRule(app.id);
+    if (!rule) return null;
+    return { aboveUsd: rule.aboveMicros / 1_000_000, timeoutMs: rule.timeoutMs };
+  }
+
+  createApproval(input: {
+    appId: string;
+    appName: string;
+    provider: string;
+    model: string;
+    estimateMicros: number;
+    timeoutMs: number;
+    now?: Date;
+  }): ApprovalRecord {
+    const now = input.now ?? new Date();
+    const record: ApprovalRecord = {
+      id: randomUUID(),
+      appId: input.appId,
+      appName: input.appName,
+      provider: input.provider,
+      model: input.model,
+      estimateMicros: input.estimateMicros,
+      status: 'pending',
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + input.timeoutMs).toISOString(),
+      resolvedAt: null,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO approvals (
+           id, app_id, app_name, provider, model, estimate_micros, status, created_at, expires_at, resolved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL)`,
+      )
+      .run(
+        record.id,
+        record.appId,
+        record.appName,
+        record.provider,
+        record.model,
+        record.estimateMicros,
+        record.createdAt,
+        record.expiresAt,
+      );
+    return record;
+  }
+
+  listApprovals(status?: ApprovalRecord['status']): ApprovalRecord[] {
+    const rows = status
+      ? this.db
+          .prepare(
+            `SELECT id, app_id, app_name, provider, model, estimate_micros, status, created_at, expires_at, resolved_at
+             FROM approvals WHERE status = ? ORDER BY created_at ASC`,
+          )
+          .all(status)
+      : this.db
+          .prepare(
+            `SELECT id, app_id, app_name, provider, model, estimate_micros, status, created_at, expires_at, resolved_at
+             FROM approvals ORDER BY created_at DESC LIMIT 100`,
+          )
+          .all();
+    return rows.map((row) => mapApproval(row));
+  }
+
+  resolveApproval(id: string, status: 'allowed' | 'denied' | 'expired'): ApprovalRecord | null {
+    const now = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`,
+      )
+      .run(status, now, id);
+    if (Number(result.changes) === 0) return null;
+    const row = this.db
+      .prepare(
+        `SELECT id, app_id, app_name, provider, model, estimate_micros, status, created_at, expires_at, resolved_at
+         FROM approvals WHERE id = ?`,
+      )
+      .get(id);
+    return row ? mapApproval(row) : null;
+  }
+
+  expireApprovals(now: Date): void {
+    this.db
+      .prepare(
+        `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND expires_at <= ?`,
+      )
+      .run(now.toISOString(), now.toISOString());
+  }
+
   listUsage(filter: UsageFilter): UsageRow[] {
     const { sql, params } = usageWhere(filter);
     const order = filter.order === 'asc' ? 'ASC' : 'DESC';
@@ -374,20 +532,24 @@ export class Store {
   private migrate(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     const current = this.schemaVersion();
-    if (current > 1) {
+    if (current > 2) {
       throw new SpndrError('This Spndr database was written by a newer version.', 'schema');
     }
-    if (current < 1) {
-      this.transaction(() => {
-        this.db.exec(MIGRATION_V1);
-        this.db
-          .prepare(
-            `INSERT INTO meta (key, value) VALUES ('schema_version', '1')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-          )
-          .run();
-      });
-    }
+    if (current < 1) this.applyMigration(MIGRATION_V1, 1);
+    if (this.schemaVersion() < 2) this.applyMigration(MIGRATION_V2, 2);
+    this.expireApprovals(new Date());
+  }
+
+  private applyMigration(sql: string, version: number): void {
+    this.transaction(() => {
+      this.db.exec(sql);
+      this.db
+        .prepare(
+          `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        )
+        .run(String(version));
+    });
   }
 
   private schemaVersion(): number {
@@ -530,6 +692,26 @@ function usageWhere(filter: UsageFilter): { sql: string; params: Array<string | 
   }
   if (filter.excludeRejected) clauses.push("status != 'rejected'");
   return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+}
+
+function mapApproval(row: unknown): ApprovalRecord {
+  const record = asRecord(row);
+  const status = text(record.status, 'status');
+  if (status !== 'pending' && status !== 'allowed' && status !== 'denied' && status !== 'expired') {
+    throw new SpndrError('Unexpected approval status in the local database.', 'schema');
+  }
+  return {
+    id: text(record.id, 'id'),
+    appId: text(record.app_id, 'app_id'),
+    appName: text(record.app_name, 'app_name'),
+    provider: text(record.provider, 'provider'),
+    model: text(record.model, 'model'),
+    estimateMicros: integer(record.estimate_micros, 'estimate_micros'),
+    status,
+    createdAt: text(record.created_at, 'created_at'),
+    expiresAt: text(record.expires_at, 'expires_at'),
+    resolvedAt: record.resolved_at === null ? null : text(record.resolved_at, 'resolved_at'),
+  };
 }
 
 function mapUsage(row: unknown): UsageRow {

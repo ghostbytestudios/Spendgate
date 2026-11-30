@@ -188,6 +188,37 @@ describe('spndr cli', () => {
     expect(fs.statSync(csvPath).mode & 0o777).toBe(0o600);
   });
 
+  it('sets an approval rule through the API', async () => {
+    const home = tempHome();
+    await boot(home);
+    await capture(['node', 'spndr', '--home', home, 'apps', 'add', 'cursor']);
+    const set = await capture([
+      'node',
+      'spndr',
+      '--home',
+      home,
+      'approvals',
+      'set',
+      'cursor',
+      '--above',
+      '0.25',
+      '--timeout',
+      '30',
+    ]);
+    expect(set.code).toBe(0);
+    expect(set.stdout).toContain('0.25');
+    const cleared = await capture([
+      'node',
+      'spndr',
+      '--home',
+      home,
+      'approvals',
+      'clear',
+      'cursor',
+    ]);
+    expect(cleared.code).toBe(0);
+  });
+
   it('writes a user service unit without loading it', async () => {
     const home = tempHome();
     const dir = path.join(home, 'unit');

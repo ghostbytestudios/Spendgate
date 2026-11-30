@@ -493,6 +493,81 @@ Examples:
       }),
     );
 
+  const approvals = program
+    .command('approvals')
+    .description('Ask before a request whose estimate is above a dollar amount');
+  approvals
+    .command('set')
+    .description('Hold requests above a dollar amount until someone approves them')
+    .argument('<app>')
+    .requiredOption('--above <usd>', 'ask when the estimate is above this many dollars')
+    .option('--timeout <seconds>', 'deny the request after this many seconds', '120')
+    .action(
+      act(context, async (app: string, opts: { above: string; timeout: string }) => {
+        const aboveUsd = parseUsd(opts.above);
+        const timeoutSeconds = Number(opts.timeout);
+        if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1) {
+          fail(context, '--timeout is a whole number of seconds, at least 1.');
+        }
+        const saved = await apiRequest(
+          context.home,
+          'PUT',
+          `/apps/${encodeURIComponent(app)}/approval`,
+          { aboveUsd, timeoutSeconds },
+        );
+        emit(
+          context,
+          `${app}: ask before a request above ${formatUsd(usdToMicros(aboveUsd))}. Denied after ${timeoutSeconds}s.`,
+          saved,
+        );
+      }),
+    );
+  approvals
+    .command('clear')
+    .description('Stop asking for this app')
+    .argument('<app>')
+    .action(
+      act(context, async (app: string) => {
+        await apiRequest(context.home, 'PUT', `/apps/${encodeURIComponent(app)}/approval`, {
+          aboveUsd: null,
+        });
+        emit(context, `Cleared the approval rule for ${app}.`, { ok: true, app });
+      }),
+    );
+
+  program
+    .command('approve')
+    .description('Allow or deny a held request')
+    .argument('[id]', 'approval id')
+    .argument('[decision]', 'allow or deny')
+    .option('--watch', 'print held requests until you stop spndr')
+    .action(
+      act(
+        context,
+        async (id: string | undefined, decision: string | undefined, opts: { watch?: boolean }) => {
+          if (opts.watch) {
+            await watchApprovals(context);
+            return;
+          }
+          if (!id || (decision !== 'allow' && decision !== 'deny')) {
+            fail(
+              context,
+              'Use `spndr approve <id> allow`, `spndr approve <id> deny`, or `spndr approve --watch`.',
+            );
+          }
+          const saved = await apiRequest(
+            context.home,
+            'POST',
+            `/approvals/${encodeURIComponent(id)}`,
+            {
+              decision,
+            },
+          );
+          emit(context, `${decision === 'allow' ? 'Allowed' : 'Denied'} ${id}.`, saved);
+        },
+      ),
+    );
+
   const service = program.command('service').description('Run Spndr at login');
   service
     .command('install')
@@ -653,6 +728,35 @@ async function followLog(
     for (const row of fresh) {
       context.write(`${formatLogRow(row)}\n`);
       cursor = { createdAt: row.createdAt, id: row.id };
+    }
+  }
+}
+
+async function watchApprovals(context: Context): Promise<void> {
+  const seen = new Set<string>();
+  const stop = new Promise<void>((resolve) => {
+    process.once('SIGINT', () => resolve());
+  });
+  context.write(
+    'Watching for held requests. Ctrl+C stops. Approve one with: spndr approve <id> allow\n',
+  );
+  while (true) {
+    const tick = new Promise<'tick'>((resolve) => setTimeout(() => resolve('tick'), 400));
+    const winner = await Promise.race([stop.then(() => 'stop' as const), tick]);
+    if (winner === 'stop') return;
+    const payload = await apiRequest(context.home, 'GET', '/approvals?status=pending');
+    const rows = payload.approvals as Array<{
+      id: string;
+      app: string;
+      estimateUsd: number;
+      model: string;
+    }>;
+    for (const row of rows) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      context.write(
+        `${row.id}  ${row.app}  ${row.model}  ${formatUsd(usdToMicros(row.estimateUsd))}\n`,
+      );
     }
   }
 }
