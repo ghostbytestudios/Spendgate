@@ -12,9 +12,15 @@ export const KEYCHAIN_SERVICE = 'spndr';
 export const TOKEN_PREFIX = 'spndr_';
 export const DEFAULT_PORT = 8787;
 export const DEFAULT_HOST = '127.0.0.1' as const;
-/** Crash leftovers stop counting against a cap after this long. */
+/**
+ * A reservation that stops being refreshed stops counting after this long.
+ * In-flight requests (an approval wait of up to 24 hours, then a stream of up
+ * to 10 minutes) refresh sooner than this, so a live hold is not deleted.
+ */
 export const RESERVATION_TTL_MS = 15 * 60 * 1000;
-/** Used when a request does not set max_tokens. Conservative, so caps fail closed. */
+/** How often an in-flight reservation extends its expiry by `RESERVATION_TTL_MS`. */
+export const RESERVATION_HEARTBEAT_MS = 60 * 1000;
+/** Output size used when the request sets no limit and no spend cap applies. */
 export const DEFAULT_OUTPUT_TOKEN_ESTIMATE = 1024;
 
 export function assertNodeVersion(): void {

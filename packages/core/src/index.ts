@@ -1,7 +1,14 @@
 export { decideCap, type CapCheck, type CapDecision } from './caps.js';
 export { ensureConfig, readConfig, writeConfig, ConfigSchema, type SpndrConfig } from './config.js';
 export { toCsv } from './csv.js';
-export { estimateRequest, estimateTokens, type UsageEstimate } from './estimate.js';
+export {
+  estimateRequest,
+  estimateTokens,
+  fitOutputBudget,
+  readOutputCeiling,
+  type OutputFit,
+  type UsageEstimate,
+} from './estimate.js';
 export { SpndrError } from './errors.js';
 export {
   createKeyStore,
@@ -27,6 +34,7 @@ export {
   KEYCHAIN_SERVICE,
   keystoreFile,
   pricingOverrideFile,
+  RESERVATION_HEARTBEAT_MS,
   RESERVATION_TTL_MS,
   spndrHome,
   TOKEN_PREFIX,
@@ -60,6 +68,7 @@ export {
   type ApprovalRecord,
   type CreatedApp,
   type InsertUsage,
+  type ReservationQuote,
   type SettleUsage,
   type UsageFilter,
   type UsageGroup,

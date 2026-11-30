@@ -9,6 +9,8 @@ import { usdToMicros } from './money.js';
 const RateSchema = z.object({
   inputPerMillion: z.number().nonnegative(),
   outputPerMillion: z.number().nonnegative(),
+  /** Catalog ceiling for one completion. Omitted rows use the provider fallback. */
+  maxOutputTokens: z.number().int().positive().optional(),
 });
 
 const PricingFileSchema = z.object({
@@ -20,6 +22,7 @@ const PricingFileSchema = z.object({
       id: z.string().trim().min(1).max(200),
       inputPerMillion: z.number().nonnegative(),
       outputPerMillion: z.number().nonnegative(),
+      maxOutputTokens: z.number().int().positive().optional(),
     }),
   ),
   defaults: z.object({
@@ -40,15 +43,31 @@ export interface PricingTable {
   updated: string;
   source: string;
   rateFor(provider: ProviderId, model: string): TokenRate;
+  /** Most tokens one completion can emit. Unknown models use a high provider ceiling. */
+  maxOutputFor(provider: ProviderId, model: string): number;
+}
+
+interface CatalogEntry {
+  rate: TokenRate;
+  maxOutputTokens?: number;
 }
 
 interface PricingData {
   version: number;
   updated: string;
   source: string;
-  models: Map<string, TokenRate>;
+  models: Map<string, CatalogEntry>;
   defaults: Record<ProviderId, TokenRate>;
+  defaultMax: Record<ProviderId, number>;
 }
+
+/** Used when the price file does not set a max output. High, so a cap fails closed. */
+const FALLBACK_MAX_OUTPUT: Record<ProviderId, number> = {
+  openai: 200_000,
+  anthropic: 128_000,
+  openrouter: 200_000,
+  ollama: 128_000,
+};
 
 export function bundledPricingPath(): string {
   return fileURLToPath(new URL('./pricing.json', import.meta.url));
@@ -74,7 +93,7 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
     const detail = parsed.error.issues.map((issue) => issue.message).join('; ');
     throw new SpndrError(`Pricing file ${source} is invalid: ${detail}`, 'pricing');
   }
-  const models = new Map<string, TokenRate>();
+  const models = new Map<string, CatalogEntry>();
   for (const model of parsed.data.models) {
     const key = modelKey(model.provider, model.id);
     if (models.has(key)) {
@@ -84,8 +103,11 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
       );
     }
     models.set(key, {
-      inputPerMillion: model.inputPerMillion,
-      outputPerMillion: model.outputPerMillion,
+      rate: {
+        inputPerMillion: model.inputPerMillion,
+        outputPerMillion: model.outputPerMillion,
+      },
+      ...(model.maxOutputTokens !== undefined ? { maxOutputTokens: model.maxOutputTokens } : {}),
     });
   }
   const data: PricingData = {
@@ -94,13 +116,22 @@ export function parsePricing(raw: unknown, source: string): PricingTable {
     source,
     models,
     defaults: parsed.data.defaults,
+    defaultMax: {
+      openai: parsed.data.defaults.openai.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.openai,
+      anthropic: parsed.data.defaults.anthropic.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.anthropic,
+      openrouter: parsed.data.defaults.openrouter.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.openrouter,
+      ollama: parsed.data.defaults.ollama.maxOutputTokens ?? FALLBACK_MAX_OUTPUT.ollama,
+    },
   };
   return {
     version: data.version,
     updated: data.updated,
     source: data.source,
     rateFor(provider, model) {
-      return rateFor(data, provider, model);
+      return findEntry(data, provider, model)?.rate ?? data.defaults[provider];
+    },
+    maxOutputFor(provider, model) {
+      return findEntry(data, provider, model)?.maxOutputTokens ?? data.defaultMax[provider];
     },
   };
 }
@@ -119,7 +150,7 @@ export function priceTokens(
   return usdToMicros(usd);
 }
 
-function rateFor(data: PricingData, provider: ProviderId, model: string): TokenRate {
+function findEntry(data: PricingData, provider: ProviderId, model: string): CatalogEntry | null {
   const exact = data.models.get(modelKey(provider, model));
   if (exact) return exact;
   const slash = model.lastIndexOf('/');
@@ -127,12 +158,12 @@ function rateFor(data: PricingData, provider: ProviderId, model: string): TokenR
   const bySuffix = data.models.get(modelKey(provider, suffix));
   if (bySuffix) return bySuffix;
   const prefix = `${provider}\0`;
-  for (const [key, rate] of data.models) {
+  for (const [key, entry] of data.models) {
     if (!key.startsWith(prefix)) continue;
     const id = key.slice(prefix.length);
-    if (id === suffix || id.endsWith(`/${suffix}`) || suffix.endsWith(`/${id}`)) return rate;
+    if (id === suffix || id.endsWith(`/${suffix}`) || suffix.endsWith(`/${id}`)) return entry;
   }
-  return data.defaults[provider];
+  return null;
 }
 
 function modelKey(provider: ProviderId, id: string): string {

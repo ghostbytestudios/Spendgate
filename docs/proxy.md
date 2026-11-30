@@ -48,5 +48,8 @@ OpenAI-compatible streams get `stream_options.include_usage: true` added when th
 `stream: true` and did not already ask for usage. Anthropic usage is read from `message_start` and
 `message_delta`. Ollama usage is read from `prompt_eval_count` and `eval_count`.
 
-The logged cost uses the price table. Actual token counts replace the estimate. A reservation that
-outlives the process (a crash mid-request) expires after 15 minutes and stops counting against the cap.
+The logged cost uses the price table. Actual token counts replace the estimate. When a cap applies, a
+request with no output limit is priced at the model's maximum output and lowered until the worst case
+fits the headroom left under the cap. That limit is written onto the request (`max_tokens`,
+`max_completion_tokens`, `max_output_tokens`, or Ollama `num_predict`). A reservation left by a crash
+is dropped when the daemon starts. A hold that stops being refreshed stops counting after 15 minutes.
