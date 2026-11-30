@@ -1,4 +1,4 @@
-import { isRecord, type ProviderId } from '@spndr/core';
+import { isChatCompletionsPath, isRecord, type ProviderId } from '@spndr/core';
 
 export interface PreparedBody {
   raw: Buffer;
@@ -14,6 +14,7 @@ export function prepareBody(
   provider: ProviderId,
   raw: Buffer,
   contentType: string | undefined,
+  requestPath: string,
 ): PreparedBody {
   if (raw.length === 0) return { raw, json: null, stream: false };
   const looksJson = (contentType ?? '').includes('json') || raw[0] === 0x7b || raw[0] === 0x5b;
@@ -26,7 +27,12 @@ export function prepareBody(
   }
   if (!isRecord(json)) return { raw, json, stream: false };
   const stream = json.stream === true;
-  if (stream && (provider === 'openai' || provider === 'openrouter')) {
+  // Responses rejects stream_options. Usage arrives on response.completed instead.
+  if (
+    stream &&
+    (provider === 'openai' || provider === 'openrouter') &&
+    isChatCompletionsPath(requestPath)
+  ) {
     const existing = isRecord(json.stream_options) ? { ...json.stream_options } : {};
     if (existing.include_usage !== true) {
       existing.include_usage = true;

@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import {
+  classifyEndpoint,
   estimateRequest,
   extractUsage,
   formatUsd,
@@ -11,7 +12,9 @@ import {
   PROVIDERS,
   redact,
   UsageAccumulator,
+  usdToMicros,
   type CapDecision,
+  type EndpointKind,
   type KeyStore,
   type PricingTable,
   type ProviderId,
@@ -130,14 +133,58 @@ export async function proxyRequest(
     return;
   }
 
-  const prepared = prepareBody(route.provider, raw, headerValue(req.headers['content-type']));
-  const estimate = estimateRequest(
+  const prepared = prepareBody(
+    route.provider,
+    raw,
+    headerValue(req.headers['content-type']),
+    route.rest,
+  );
+  const endpoint = classifyEndpoint(route.provider, req.method, route.rest);
+  let estimate = estimateRequest(
     route.provider,
     prepared.json,
     prepared.raw.length,
     context.pricing,
   );
+  if (endpoint === 'readonly') {
+    estimate = { model: estimate.model, inputTokens: 0, outputTokens: 0, costMicros: 0 };
+  }
   const info = PROVIDERS[route.provider];
+  const rule = context.store.getApprovalRule(app.id);
+  if (endpoint === 'unpriced' && !rule) {
+    context.store.insertUsage(
+      usageFrom(app, route.provider, estimate, requestId, {
+        status: 'rejected',
+        httpStatus: 403,
+        costMicros: 0,
+        costSource: 'none',
+        inputTokens: 0,
+        outputTokens: 0,
+      }),
+    );
+    context.logger.info(
+      `rejected provider=${route.provider} app=${app.name} path=${route.rest} reason=endpoint_not_priceable request=${requestId}`,
+    );
+    context.events.publish({
+      type: 'request.rejected',
+      at: new Date().toISOString(),
+      app: app.name,
+      provider: route.provider,
+      reason: 'endpoint_not_priceable',
+      requestId,
+    });
+    const method = req.method ?? 'POST';
+    sendJson(
+      res,
+      403,
+      errorBody(
+        'endpoint_not_priceable',
+        `Spndr does not price ${method} ${route.rest} for ${info.label}. Priced calls are chat completions, responses, and embeddings (Ollama chat, generate, and embeddings too). This request was refused. Set an approval rule to hold paths like this for review. Read-only GETs such as /models stay allowed.`,
+        { method, path: route.rest, provider: route.provider },
+      ),
+    );
+    return;
+  }
   let providerKey: string | null = null;
   if (info.auth !== 'none') {
     providerKey = await context.keystore.get(route.provider);
@@ -193,8 +240,9 @@ export async function proxyRequest(
     return;
   }
 
-  const rule = context.store.getApprovalRule(app.id);
-  if (rule && estimate.costMicros > rule.aboveMicros) {
+  const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
+  const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
+  if (rule && approvalReason) {
     const approval = context.store.createApproval({
       appId: app.id,
       appName: app.name,
@@ -240,10 +288,8 @@ export async function proxyRequest(
         403,
         errorBody(
           decision === 'expired' ? 'approval_expired' : 'approval_denied',
-          decision === 'expired'
-            ? `No one approved this ${info.label} request before the timeout, so Spndr denied it.`
-            : `This ${info.label} request was denied.`,
-          { approvalId: approval.id, app: app.name },
+          approvalDenialMessage(decision, approvalReason, info.label, estimate.model, route.rest),
+          { approvalId: approval.id, app: app.name, reason: approvalReason },
         ),
       );
       return;
@@ -276,13 +322,10 @@ export async function proxyRequest(
       signal: controller.signal,
     });
     const observed = await pipeUpstream(upstream, res, streaming);
-    const settled = settleCost(
-      context.pricing,
-      route.provider,
-      estimate,
-      observed,
-      upstream.status,
-    );
+    const settled =
+      endpoint === 'readonly'
+        ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
+        : settleCost(context.pricing, route.provider, estimate, observed, upstream.status);
     const reservationId = reservation.reservationId;
     if (!reservationId) throw new Error('missing reservation');
     context.store.settle({
@@ -501,16 +544,28 @@ function settleCost(
   costSource: 'usage' | 'estimate' | 'none';
 } {
   if (observed) {
+    const fromTokens = priceTokens(
+      pricing,
+      provider,
+      estimate.model,
+      observed.inputTokens,
+      observed.outputTokens,
+      {
+        cacheCreationInputTokens: observed.cacheCreationInputTokens,
+        cacheReadInputTokens: observed.cacheReadInputTokens,
+      },
+    );
+    const reported =
+      provider === 'openrouter' &&
+      observed.costUsd !== undefined &&
+      Number.isFinite(observed.costUsd) &&
+      observed.costUsd >= 0
+        ? usdToMicros(observed.costUsd)
+        : null;
     return {
       inputTokens: observed.inputTokens,
       outputTokens: observed.outputTokens,
-      costMicros: priceTokens(
-        pricing,
-        provider,
-        estimate.model,
-        observed.inputTokens,
-        observed.outputTokens,
-      ),
+      costMicros: reported ?? fromTokens,
       costSource: 'usage',
     };
   }
@@ -552,6 +607,41 @@ function usageFrom(
     httpStatus: patch.httpStatus,
     requestId,
   };
+}
+
+function approvalHoldReason(
+  endpoint: EndpointKind,
+  knownModel: boolean,
+  estimateMicros: number,
+  rule: { aboveMicros: number } | null,
+): 'unpriced_endpoint' | 'unknown_model' | 'over_threshold' | null {
+  if (!rule) return null;
+  if (endpoint === 'unpriced') return 'unpriced_endpoint';
+  if (endpoint === 'priced' && !knownModel) return 'unknown_model';
+  if (estimateMicros > rule.aboveMicros) return 'over_threshold';
+  return null;
+}
+
+function approvalDenialMessage(
+  decision: 'denied' | 'expired',
+  reason: 'unpriced_endpoint' | 'unknown_model' | 'over_threshold',
+  label: string,
+  model: string,
+  path: string,
+): string {
+  if (reason === 'unpriced_endpoint') {
+    return decision === 'expired'
+      ? `No one approved this unpriced ${label} call to ${path} before the timeout, so Spndr denied it.`
+      : `This unpriced ${label} call to ${path} was denied.`;
+  }
+  if (reason === 'unknown_model') {
+    return decision === 'expired'
+      ? `No one approved the unknown model ${model} before the timeout, so Spndr denied it. Unknown models are priced at the most expensive known rate until then.`
+      : `The unknown model ${model} was denied.`;
+  }
+  return decision === 'expired'
+    ? `No one approved this ${label} request before the timeout, so Spndr denied it.`
+    : `This ${label} request was denied.`;
 }
 
 function capBody(appName: string, decision: Extract<CapDecision, { ok: false }>): unknown {

@@ -2,6 +2,12 @@ export { decideCap, type CapCheck, type CapDecision } from './caps.js';
 export { ensureConfig, readConfig, writeConfig, ConfigSchema, type SpndrConfig } from './config.js';
 export { toCsv } from './csv.js';
 export { estimateRequest, estimateTokens, type UsageEstimate } from './estimate.js';
+export {
+  classifyEndpoint,
+  isChatCompletionsPath,
+  normalizeProxyPath,
+  type EndpointKind,
+} from './endpoints.js';
 export { SpndrError } from './errors.js';
 export {
   createKeyStore,
@@ -35,10 +41,14 @@ export {
 export { periodStart, type CapPeriod } from './period.js';
 export {
   bundledPricingPath,
+  CACHE_CREATION_INPUT_MULTIPLIER,
+  CACHE_READ_INPUT_MULTIPLIER,
   loadPricing,
   parsePricing,
   priceTokens,
   type PricingTable,
+  type ResolvedRate,
+  type TokenPriceParts,
   type TokenRate,
 } from './pricing.js';
 export {

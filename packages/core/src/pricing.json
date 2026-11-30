@@ -12,6 +12,32 @@
     { "provider": "openai", "id": "o3", "inputPerMillion": 2, "outputPerMillion": 8 },
     { "provider": "openai", "id": "o3-mini", "inputPerMillion": 1.1, "outputPerMillion": 4.4 },
     { "provider": "openai", "id": "o4-mini", "inputPerMillion": 1.1, "outputPerMillion": 4.4 },
+    { "provider": "openai", "id": "o1-pro", "inputPerMillion": 150, "outputPerMillion": 600 },
+    {
+      "provider": "openai",
+      "id": "o1-pro-2025-03-19",
+      "inputPerMillion": 150,
+      "outputPerMillion": 600
+    },
+    { "provider": "openai", "id": "o3-pro", "inputPerMillion": 20, "outputPerMillion": 80 },
+    {
+      "provider": "openai",
+      "id": "o3-pro-2025-06-10",
+      "inputPerMillion": 20,
+      "outputPerMillion": 80
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-4.5-preview",
+      "inputPerMillion": 75,
+      "outputPerMillion": 150
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-4.5-preview-2025-02-27",
+      "inputPerMillion": 75,
+      "outputPerMillion": 150
+    },
     {
       "provider": "anthropic",
       "id": "claude-3-5-sonnet-latest",
@@ -66,12 +92,36 @@
       "inputPerMillion": 3,
       "outputPerMillion": 15
     },
+    {
+      "provider": "openrouter",
+      "id": "openai/o1-pro",
+      "inputPerMillion": 150,
+      "outputPerMillion": 600
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/o1-pro-2025-03-19",
+      "inputPerMillion": 150,
+      "outputPerMillion": 600
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/o3-pro",
+      "inputPerMillion": 20,
+      "outputPerMillion": 80
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-4.5-preview",
+      "inputPerMillion": 75,
+      "outputPerMillion": 150
+    },
     { "provider": "ollama", "id": "llama3.1", "inputPerMillion": 0, "outputPerMillion": 0 }
   ],
   "defaults": {
-    "openai": { "inputPerMillion": 5, "outputPerMillion": 15 },
+    "openai": { "inputPerMillion": 150, "outputPerMillion": 600 },
     "anthropic": { "inputPerMillion": 15, "outputPerMillion": 75 },
-    "openrouter": { "inputPerMillion": 5, "outputPerMillion": 15 },
+    "openrouter": { "inputPerMillion": 150, "outputPerMillion": 600 },
     "ollama": { "inputPerMillion": 0, "outputPerMillion": 0 }
   }
 }
