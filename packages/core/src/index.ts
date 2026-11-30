@@ -9,6 +9,12 @@ export {
   type OutputFit,
   type UsageEstimate,
 } from './estimate.js';
+export {
+  classifyEndpoint,
+  isChatCompletionsPath,
+  normalizeProxyPath,
+  type EndpointKind,
+} from './endpoints.js';
 export { SpndrError } from './errors.js';
 export {
   createKeyStore,
@@ -43,10 +49,14 @@ export {
 export { periodStart, type CapPeriod } from './period.js';
 export {
   bundledPricingPath,
+  CACHE_CREATION_INPUT_MULTIPLIER,
+  CACHE_READ_INPUT_MULTIPLIER,
   loadPricing,
   parsePricing,
   priceTokens,
   type PricingTable,
+  type ResolvedRate,
+  type TokenPriceParts,
   type TokenRate,
 } from './pricing.js';
 export {

@@ -22,4 +22,4 @@ This tree does not do those steps.
 
 `.github/workflows/pages.yml` builds the dashboard in demo mode (mock data, no daemon, no keys) on `main`. It deploys that build only when GitHub Pages is already enabled and the source is GitHub Actions. If Pages is off, the workflow says so and skips the deploy instead of failing on a 404. Turning Pages on, and choosing GitHub Actions as the source, is a repository setting only the owner can save.
 
-The project site path this repo would use is `https://ghostbytestudios.github.io/Spendgate/`.
+The project site path is `https://ghostbytestudios.github.io/<repository>/`. The workflow sets `VITE_BASE` from the repository name, so renaming Spendgate to Spndr does not require a workflow edit.
