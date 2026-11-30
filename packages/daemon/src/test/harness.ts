@@ -3,9 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDaemon, type DaemonHandle } from '@spndr/daemon';
 import { MemoryKeyStore, openStore, type ProviderId } from '@spndr/core';
-import { startMock } from './mock-upstream.js';
+import { startMock, type CapturedRequest, type MockResponse } from './mock-upstream.js';
 
-export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: number }): Promise<{
+export async function startFixture(options?: {
+  holdFirst?: boolean;
+  dailyUsd?: number;
+  respond?: (request: CapturedRequest) => MockResponse | undefined;
+}): Promise<{
   home: string;
   daemon: DaemonHandle;
   token: string;
@@ -13,7 +17,7 @@ export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: n
   close: () => Promise<void>;
 }> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-'));
-  const mock = await startMock({ holdFirst: options?.holdFirst });
+  const mock = await startMock({ holdFirst: options?.holdFirst, respond: options?.respond });
   const keystore = new MemoryKeyStore();
   await keystore.set('openai', 'sk-provider-test-key');
   await keystore.set('anthropic', 'sk-ant-provider-test');
