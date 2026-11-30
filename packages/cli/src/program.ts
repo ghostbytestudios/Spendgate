@@ -18,6 +18,7 @@ import {
 import { apiLog, apiRequest, apiUsage } from './client.js';
 import { type Context, emit, ExitCode, fail, makeContext, type RunIo } from './context.js';
 import { daemonStatus, startDaemon, stopDaemon } from './daemon-control.js';
+import { createPairingCode } from '@spndr/daemon';
 import { installService, uninstallServiceAt } from './service.js';
 import {
   formatLogRow,
@@ -566,6 +567,20 @@ Examples:
           emit(context, `${decision === 'allow' ? 'Allowed' : 'Denied'} ${id}.`, saved);
         },
       ),
+    );
+
+  program
+    .command('pair')
+    .description('Print a one-time code for the local dashboard')
+    .action(
+      act(context, async () => {
+        const code = createPairingCode(context.home);
+        emit(
+          context,
+          `Pairing code (shown once): ${code}\nOpen http://127.0.0.1:${ensureConfig(context.home).port}/ui and enter it there.`,
+          { ok: true, code },
+        );
+      }),
     );
 
   const service = program.command('service').description('Run Spndr at login');
