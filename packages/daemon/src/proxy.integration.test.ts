@@ -23,13 +23,30 @@ describe('routing', () => {
     expect(isLoopbackHost('evil.example')).toBe(false);
   });
 
-  it('asks OpenAI-compatible streams to include usage', () => {
+  it('asks chat completion streams to include usage and leaves Responses alone', () => {
     const prepared = prepareBody(
       'openai',
       Buffer.from(JSON.stringify({ model: 'gpt-4o-mini', stream: true })),
       'application/json',
+      '/v1/chat/completions',
     );
     expect(JSON.parse(prepared.raw.toString('utf8'))).toMatchObject({
+      stream_options: { include_usage: true },
+    });
+    const responses = prepareBody(
+      'openai',
+      Buffer.from(JSON.stringify({ model: 'gpt-4o-mini', stream: true })),
+      'application/json',
+      '/v1/responses',
+    );
+    expect(JSON.parse(responses.raw.toString('utf8'))).not.toHaveProperty('stream_options');
+    const openrouter = prepareBody(
+      'openrouter',
+      Buffer.from(JSON.stringify({ model: 'openai/gpt-4o-mini', stream: true })),
+      'application/json',
+      '/v1/chat/completions',
+    );
+    expect(JSON.parse(openrouter.raw.toString('utf8'))).toMatchObject({
       stream_options: { include_usage: true },
     });
   });

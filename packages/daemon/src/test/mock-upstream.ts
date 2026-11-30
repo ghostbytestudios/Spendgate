@@ -7,7 +7,16 @@ export interface CapturedRequest {
   body: string;
 }
 
-export async function startMock(options?: { holdFirst?: boolean }): Promise<{
+export interface MockResponse {
+  status?: number;
+  contentType?: string;
+  body: string;
+}
+
+export async function startMock(options?: {
+  holdFirst?: boolean;
+  respond?: (request: CapturedRequest) => MockResponse | undefined;
+}): Promise<{
   url: string;
   requests: CapturedRequest[];
   release: () => void;
@@ -27,8 +36,18 @@ export async function startMock(options?: { holdFirst?: boolean }): Promise<{
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
     const body = Buffer.concat(chunks).toString('utf8');
-    requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+    const captured = { method: req.method, url: req.url, headers: req.headers, body };
+    requests.push(captured);
     if (held && requests.length === 1) await held;
+
+    const custom = options?.respond?.(captured);
+    if (custom) {
+      res.writeHead(custom.status ?? 200, {
+        'content-type': custom.contentType ?? 'application/json',
+      });
+      res.end(custom.body);
+      return;
+    }
 
     let stream = false;
     try {
