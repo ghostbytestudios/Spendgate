@@ -51,6 +51,8 @@ gone, the state file is removed and the status is "not running".
 
 ## Keys
 
+These commands, and apps, caps, log, and usage, need the daemon running (`spndr start`).
+
 ```bash
 spndr keys add openai
 spndr keys add anthropic --key "$ANTHROPIC_API_KEY"

@@ -20,6 +20,7 @@ import {
 } from '@spndr/core';
 import { prepareBody } from './body.js';
 import { errorBody, hasRequestBody, headerValue, readBody, sendJson } from './http.js';
+import type { EventHub } from './events.js';
 import type { Logger } from './logger.js';
 import { joinUpstream, type ProviderRoute } from './route.js';
 
@@ -50,6 +51,7 @@ export interface ProxyContext {
   keystore: KeyStore;
   pricing: PricingTable;
   logger: Logger;
+  events: EventHub;
   upstreams: Record<ProviderId, string>;
   fetchImpl: typeof fetch;
   inflight: Set<AbortController>;
@@ -156,6 +158,14 @@ export async function proxyRequest(
     context.logger.info(
       `rejected provider=${route.provider} app=${app.name} period=${reservation.period} request=${requestId}`,
     );
+    context.events.publish({
+      type: 'request.rejected',
+      at: new Date().toISOString(),
+      app: app.name,
+      provider: route.provider,
+      reason: 'spend_cap_exceeded',
+      requestId,
+    });
     return;
   }
 
@@ -204,6 +214,19 @@ export async function proxyRequest(
     context.logger.info(
       `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${upstream.status} costMicros=${settled.costMicros} request=${requestId}`,
     );
+    context.events.publish({
+      type: 'usage.recorded',
+      at: new Date().toISOString(),
+      app: app.name,
+      provider: route.provider,
+      model: estimate.model,
+      inputTokens: settled.inputTokens,
+      outputTokens: settled.outputTokens,
+      costMicros: settled.costMicros,
+      status: upstream.status >= 400 ? 'error' : 'ok',
+      httpStatus: upstream.status,
+      requestId,
+    });
   } catch (error) {
     const aborted = controller.signal.aborted;
     const message = aborted

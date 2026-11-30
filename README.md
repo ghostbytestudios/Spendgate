@@ -46,10 +46,10 @@ the prompt and the provider key never landed in the database or the daemon log.
 ```bash
 pnpm install
 pnpm build
+node packages/cli/dist/main.js start
 node packages/cli/dist/main.js keys add openai
 node packages/cli/dist/main.js apps add my-app
 node packages/cli/dist/main.js caps set my-app daily 5
-node packages/cli/dist/main.js start
 ```
 
 `keys add` asks for the key in the terminal and does not echo it. `apps add` prints the `spndr_` token
@@ -112,6 +112,11 @@ Global flags work before or after the command:
 | `spndr log --csv usage.csv`                    | Export rows. `--csv -` writes to stdout.                                    |
 | `spndr usage [--by app]`                       | Totals by `app`, `provider`, `model`, or `day`.                             |
 | `spndr usage --csv spend.csv`                  | Export the summary.                                                         |
+| `spndr service install`                        | Per-user launchd (macOS) or systemd (Linux) unit.                           |
+| `spndr service uninstall`                      | Remove that unit.                                                           |
+
+`keys`, `apps`, `caps`, `log`, and `usage` talk to the daemon over `http://127.0.0.1/api/v1`. Start it
+first. The API and the SSE stream are described in [docs/api.md](docs/api.md).
 
 Dollar amounts look like `5` or `12.50`. `0` blocks every request that has a non-zero estimate. Caps
 reset at UTC midnight (daily) and UTC month start (monthly). Dates accept `YYYY-MM-DD` or a full
@@ -186,9 +191,8 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
 ## Roadmap
 
 1. **CLI and local daemon** (this tree). Pass-through proxy, keychain, app tokens, caps, usage log, CI.
-2. **Background service and API.** `spndr service install` / `uninstall` (per-user launchd on macOS,
-   systemd user unit on Linux). Versioned `GET/POST /api/v1` and one SSE stream at `/api/v1/events`.
-   CLI commands talk to the API.
+2. **Background service and API.** Done in this tree: `spndr service install` / `uninstall`, versioned
+   `/api/v1`, and `/api/v1/events`. The CLI uses that API.
 3. **Approvals.** A rule such as "ask above $X per request", a held-request queue, `spndr approve --watch`,
    timeout defaults to deny, approval events on the SSE stream.
 4. **Local web dashboard.** Vite, React, Tailwind, and TanStack Query, served by the daemon at `/ui`.
