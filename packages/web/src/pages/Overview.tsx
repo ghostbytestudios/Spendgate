@@ -3,17 +3,26 @@ import { api } from '../api';
 import {
   capUtilization,
   formatUsd,
+  logStatusLabel,
   startOfUtcDay,
   startOfUtcMonth,
   sumCostMicros,
+  unknownModelNote,
   usagePath,
+  utcDay,
 } from '../console';
-import { useDashboard, type ApprovalRow } from '../dashboard';
+import { useDashboard, type ApprovalRow, type LogEntry } from '../dashboard';
 
 interface UsageGroup {
   bucket: string;
   requests: number;
   costMicros: number;
+}
+
+interface KeyStatus {
+  provider: string;
+  required: boolean;
+  set: boolean;
 }
 
 export function OverviewPage() {
@@ -36,16 +45,13 @@ export function OverviewPage() {
   const recent = useQuery({
     queryKey: ['log', 'overview', app],
     queryFn: () =>
-      api<{
-        entries: {
-          id: string;
-          createdAt: string;
-          app: string;
-          model: string;
-          costUsd: number;
-          status: string;
-        }[];
-      }>(`/api/v1/log?tail=6${app ? `&app=${encodeURIComponent(app)}` : ''}`),
+      api<{ entries: LogEntry[] }>(
+        `/api/v1/log?tail=8${app ? `&app=${encodeURIComponent(app)}` : ''}`,
+      ),
+  });
+  const keys = useQuery({
+    queryKey: ['keys'],
+    queryFn: () => api<{ keys: KeyStatus[] }>('/api/v1/keys'),
   });
   const dailyGroups = daily.data?.groups ?? [];
   const monthlyGroups = monthly.data?.groups ?? [];
@@ -57,6 +63,14 @@ export function OverviewPage() {
   const monthlyByApp = new Map(
     monthlyGroups.map((group) => [group.bucket, group.costMicros / 1_000_000]),
   );
+  const days = [...(byDay.data?.groups ?? [])].sort((left, right) =>
+    left.bucket.localeCompare(right.bucket),
+  );
+  const monthDays = days.filter((group) => group.bucket.startsWith(monthSince.slice(0, 7)));
+  const monthRequests = monthDays.reduce((sum, group) => sum + group.requests, 0);
+  const todayRow = days.find((group) => group.bucket === utcDay());
+  const visibleApps = app ? apps.filter((item) => item.name === app) : apps;
+  const featured = pending[0];
 
   async function decide(id: string, decision: 'allow' | 'deny') {
     await api(`/api/v1/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision }) });
@@ -64,173 +78,315 @@ export function OverviewPage() {
   }
 
   return (
-    <div className="overview">
-      <div className="kpis">
-        <article className="card">
-          <h2 className="eyebrow">This month (UTC)</h2>
-          <p className="kpi">${monthUsd.toFixed(4)}</p>
+    <div className="overview workspace">
+      <section className="kpis" aria-label="Status">
+        <article className="card kpi">
+          <div className="label">Spend recorded</div>
+          <p className="kpi-value num">${monthUsd.toFixed(4)}</p>
+          <div className="sub">{monthSubtitle(monthDays, monthRequests)}</div>
         </article>
-        <article className="card">
-          <h2 className="eyebrow">Today (UTC)</h2>
-          <p className="kpi">${todayUsd.toFixed(4)}</p>
+        <article className="card kpi">
+          <div className="label">Today</div>
+          <p className="kpi-value num">${todayUsd.toFixed(4)}</p>
+          <div className="sub">
+            {todayRow?.requests ?? 0} requests · {(todayRow?.bucket ?? utcDay()).slice(5)}
+          </div>
         </article>
-        <article className="card">
-          <h2 className="eyebrow">Apps</h2>
-          <p className="kpi">{app ? 1 : apps.length}</p>
+        <article className="card kpi">
+          <div className="label">Apps</div>
+          <p className="kpi-value num">{visibleApps.length}</p>
+          <div className="sub">
+            {visibleApps.map((item) => item.name).join(' · ') || 'None yet'}
+          </div>
         </article>
-        <article className="card">
-          <h2 className="eyebrow">Pending</h2>
-          <p className="kpi">{pending.length}</p>
+        <article className={`card kpi${pending.length > 0 ? ' warn' : ''}`}>
+          <div className="label">Waiting for approval</div>
+          <p className="kpi-value num">{pending.length}</p>
+          <div className="sub">
+            {featured ? `${featured.app} · ${featured.model}` : 'Nothing waiting'}
+          </div>
         </article>
-      </div>
-      <SpendChart groups={byDay.data?.groups ?? []} />
-      <PendingStrip rows={pending} onDecide={(id, decision) => void decide(id, decision)} />
-      <section className="card" aria-labelledby="caps-title">
-        <h2 id="caps-title" className="eyebrow">
-          Caps
-        </h2>
-        <ul className="stack">
-          {(app ? apps.filter((item) => item.name === app) : apps).map((item) => (
-            <li key={item.name} className="stack">
-              <CapLine
-                name={item.name}
-                spentUsd={dailyByApp.get(item.name) ?? 0}
-                capUsd={item.dailyUsd}
-                period="today (UTC)"
-                capName="daily"
-              />
-              <CapLine
-                name={item.name}
-                spentUsd={monthlyByApp.get(item.name) ?? 0}
-                capUsd={item.monthlyUsd}
-                period="this month (UTC)"
-                capName="monthly"
-              />
-            </li>
-          ))}
-        </ul>
       </section>
-      <section className="card" aria-labelledby="recent-title">
-        <h2 id="recent-title" className="eyebrow">
-          Recent audit
-        </h2>
-        <ul className="stack">
-          {(recent.data?.entries ?? []).map((row) => (
-            <li key={row.id}>
-              {row.app} · {row.model} · ${row.costUsd.toFixed(4)} · {row.status}
-            </li>
-          ))}
-        </ul>
-        <p className="hint">Figures come from the local log. Prompts are not stored.</p>
+      <section className="mid">
+        <SpendChart groups={days} />
+        <PendingCard row={featured} count={pending.length} onDecide={decide} />
+      </section>
+      <section className="bottom">
+        <article className="card">
+          <h2>Apps & caps</h2>
+          <div className="scroll">
+            <table className="apps-table">
+              <thead>
+                <tr>
+                  <th>App</th>
+                  <th>Period</th>
+                  <th>Daily</th>
+                  <th>Monthly</th>
+                  <th>Token</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleApps.map((item) => (
+                  <AppCapRow
+                    key={item.name}
+                    name={item.name}
+                    token={item.tokenHint}
+                    periodUsd={monthlyByApp.get(item.name) ?? 0}
+                    dailyUsd={dailyByApp.get(item.name) ?? 0}
+                    dailyCap={item.dailyUsd}
+                    monthlyUsd={monthlyByApp.get(item.name) ?? 0}
+                    monthlyCap={item.monthlyUsd}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </article>
+        <article className="card">
+          <h2>
+            Audit log
+            <span>
+              {(recent.data?.entries ?? []).length}{' '}
+              {(recent.data?.entries ?? []).length === 1 ? 'entry' : 'entries'} · prompts not stored
+            </span>
+          </h2>
+          <div className="scroll">
+            <table className="log-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>App</th>
+                  <th>Provider</th>
+                  <th>Model</th>
+                  <th>Tokens</th>
+                  <th>Cost</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(recent.data?.entries ?? []).map((row) => (
+                  <tr key={row.id}>
+                    <td>
+                      <time dateTime={row.createdAt}>{compactTime(row.createdAt)}</time>
+                    </td>
+                    <td>{row.app}</td>
+                    <td>{row.provider}</td>
+                    <td>
+                      {row.model}
+                      {unknownModelNote(row.known) ? ' · unknown' : ''}
+                    </td>
+                    <td>
+                      {row.inputTokens}/{row.outputTokens}
+                    </td>
+                    <td className="num">
+                      {row.costSource === 'estimate' ? '~' : ''}${row.costUsd.toFixed(4)}
+                    </td>
+                    <td className={row.status === 'ok' ? 'status-ok' : undefined}>
+                      {logStatusLabel(row.status, row.httpStatus)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="provider-row">
+              Providers:
+              {(keys.data?.keys ?? []).map((item) => (
+                <span key={item.provider} className={keyPill(item)}>
+                  {item.provider} {keyText(item)}
+                </span>
+              ))}
+            </div>
+          </div>
+        </article>
       </section>
     </div>
   );
 }
 
-function CapLine({
+function AppCapRow({
   name,
-  spentUsd,
-  capUsd,
-  period,
-  capName,
+  token,
+  periodUsd,
+  dailyUsd,
+  dailyCap,
+  monthlyUsd,
+  monthlyCap,
 }: {
   name: string;
-  spentUsd: number;
-  capUsd: number | null;
-  period: string;
-  capName: 'daily' | 'monthly';
+  token: string;
+  periodUsd: number;
+  dailyUsd: number;
+  dailyCap: number | null;
+  monthlyUsd: number;
+  monthlyCap: number | null;
 }) {
-  const ratio = capUtilization(spentUsd, capUsd);
-  const pct = ratio === null ? 0 : Math.min(100, Math.round(ratio * 100));
   return (
-    <div>
-      <div>
-        {name}{' '}
-        <span className="hint">
-          {formatUsd(spentUsd)} {period}
-          {capUsd === null ? ` · no ${capName} cap` : ` / ${formatUsd(capUsd)} ${capName}`}
-        </span>
-      </div>
-      {ratio === null ? null : (
-        <div
-          className="meter"
-          role="meter"
-          aria-label={`${name} ${capName} cap, ${period}`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={pct}
-        >
-          <span style={{ width: `${pct}%` }} />
-        </div>
-      )}
-    </div>
+    <tr>
+      <td>{name}</td>
+      <td className="num">${periodUsd.toFixed(4)}</td>
+      <td>
+        <CapTrack name={name} spent={dailyUsd} cap={dailyCap} period="daily" />
+      </td>
+      <td>
+        <CapTrack name={name} spent={monthlyUsd} cap={monthlyCap} period="monthly" />
+      </td>
+      <td className="hint">{token}</td>
+    </tr>
   );
 }
 
-function PendingStrip({
-  rows,
+function CapTrack({
+  name,
+  spent,
+  cap,
+  period,
+}: {
+  name: string;
+  spent: number;
+  cap: number | null;
+  period: 'daily' | 'monthly';
+}) {
+  const ratio = capUtilization(spent, cap);
+  const pct = ratio === null ? 0 : Math.min(100, Math.round(ratio * 100));
+  if (cap === null) return <span className="hint">none</span>;
+  return (
+    <>
+      <div
+        className="track meter"
+        role="meter"
+        aria-label={`${name} ${period} cap`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <span style={{ width: `${pct}%` }} />
+      </div>
+      <div className="hint">cap ${trimMoney(cap)}</div>
+    </>
+  );
+}
+
+function PendingCard({
+  row,
+  count,
   onDecide,
 }: {
-  rows: ApprovalRow[];
+  row: ApprovalRow | undefined;
+  count: number;
   onDecide: (id: string, decision: 'allow' | 'deny') => void;
 }) {
   return (
-    <section className="card" aria-labelledby="pending-title">
-      <h2 id="pending-title" className="eyebrow">
-        Pending
+    <article className="card">
+      <h2>
+        Pending approval
+        {count > 0 ? <span className="badge">{count}</span> : null}
       </h2>
-      {rows.length === 0 ? <p className="hint">Nothing is waiting.</p> : null}
-      <ul className="stack">
-        {rows.slice(0, 3).map((row) => (
-          <li key={row.id} className="queue-card">
-            <p>
-              {row.app} · {row.provider} · {row.model}
+      {row ? (
+        <div className="approval">
+          <div>
+            <p className="est num">
+              ${row.estimateUsd.toFixed(4)} <small>estimate</small>
             </p>
-            <p className="hint">
-              Estimate ${row.estimateUsd.toFixed(4)}
-              {row.known === false ? ' · Unknown model' : ''}
-            </p>
-            <div className="decisions">
-              <button type="button" className="btn" onClick={() => onDecide(row.id, 'allow')}>
-                Allow
-              </button>
-              <button type="button" className="btn-danger" onClick={() => onDecide(row.id, 'deny')}>
-                Deny
-              </button>
+            <div className="meta">
+              <b>{row.app}</b> · {row.provider} · {row.model}
+              {row.known === false ? ' · unknown model' : ''}
             </div>
-          </li>
-        ))}
-      </ul>
-    </section>
+            {row.expiresAt ? (
+              <div className="hint">Expires {compactTime(row.expiresAt)}</div>
+            ) : null}
+          </div>
+          <div className="actions">
+            <button type="button" className="btn allow" onClick={() => onDecide(row.id, 'allow')}>
+              Allow
+            </button>
+            <button type="button" className="btn deny" onClick={() => onDecide(row.id, 'deny')}>
+              Deny
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p className="hint" style={{ padding: '16px' }}>
+          Nothing is waiting.
+        </p>
+      )}
+    </article>
   );
 }
 
 function SpendChart({ groups }: { groups: UsageGroup[] }) {
   const max = Math.max(...groups.map((group) => group.costMicros), 1);
-  const width = 640;
-  const height = 180;
-  const barWidth = groups.length > 0 ? Math.min(48, (width - 32) / groups.length - 8) : 32;
+  const today = utcDay();
   return (
-    <figure className="card chart">
-      <figcaption id="chart-title">Spend by day (UTC)</figcaption>
+    <article className="card">
+      <h2 id="chart-title">
+        Spend by day <span>USD</span>
+      </h2>
       {groups.length === 0 ? (
-        <p>No daily spend yet.</p>
+        <p className="hint" style={{ padding: '16px' }}>
+          No daily spend yet.
+        </p>
       ) : (
-        <svg role="img" aria-labelledby="chart-title" viewBox={`0 0 ${width} ${height}`}>
-          {groups.map((group, index) => {
-            const bar = (group.costMicros / max) * 120;
-            const x = 16 + index * ((width - 32) / groups.length);
+        <div className="chart-bars" role="img" aria-labelledby="chart-title">
+          {groups.map((group) => {
+            const height = Math.max(8, Math.round((group.costMicros / max) * 100));
+            const peak = group.costMicros === max;
+            const isToday = group.bucket === today;
+            const tone = peak ? 'col peak' : isToday ? 'col today' : 'col';
             return (
-              <g key={group.bucket}>
-                <rect x={x} y={140 - bar} width={barWidth} height={bar} fill="currentColor" />
-                <text x={x} y={164} fill="currentColor" fontSize="12">
-                  {group.bucket.slice(5)}
-                </text>
-              </g>
+              <div className="bar" key={group.bucket}>
+                <div className="amt">{formatUsd(group.costMicros / 1_000_000)}</div>
+                <div className={tone} style={{ height: `${height}%` }} />
+                <div className="day">{group.bucket.slice(5)}</div>
+              </div>
             );
           })}
-        </svg>
+        </div>
       )}
-    </figure>
+    </article>
   );
+}
+
+function monthSubtitle(days: UsageGroup[], requests: number): string {
+  if (days.length === 0) return 'This UTC month';
+  const first = utcLabel(days[0]!.bucket);
+  const last = utcLabel(days[days.length - 1]!.bucket);
+  const range = first === last ? first : `${first}–${last.replace(/^[A-Za-z]+ /, '')}`;
+  return `${range} · ${requests} requests`;
+}
+
+function utcLabel(bucket: string): string {
+  const [year, month, day] = bucket.split('-').map(Number);
+  if (!year || !month || !day) return bucket;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+function compactTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(date);
+}
+
+function trimMoney(amount: number): string {
+  return amount
+    .toFixed(2)
+    .replace(/\.00$/, '')
+    .replace(/(\.\d)0$/, '$1');
+}
+
+function keyPill(item: KeyStatus): string {
+  if (!item.required) return 'pill na';
+  return item.set ? 'pill ok' : 'pill off';
+}
+
+function keyText(item: KeyStatus): string {
+  if (!item.required) return 'not required';
+  return item.set ? 'stored' : 'not set';
 }

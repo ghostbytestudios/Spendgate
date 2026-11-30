@@ -17,6 +17,7 @@ export interface TodayItem {
   kind: 'request' | 'approval';
   title: string;
   detail: string;
+  amount?: string;
   app: string;
 }
 

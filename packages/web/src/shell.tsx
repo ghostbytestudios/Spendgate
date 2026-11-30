@@ -8,7 +8,6 @@ import {
   pageTitle,
   supportsInvoker,
   supportsPopover,
-  utcDay,
   visibleNav,
   type TodayItem,
 } from './console';
@@ -161,14 +160,25 @@ export function Shell() {
         role={drawerOpen ? 'dialog' : undefined}
         aria-modal={drawerOpen ? true : undefined}
       >
+        <div className="side-top">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={narrow ? 'Close sidebar' : 'Collapse sidebar'}
+            onClick={toggleNav}
+          >
+            <SidebarIcon />
+          </button>
+          <div className="brand">Spndr</div>
+        </div>
         <div className="sidebar-scroll">
-          {narrow ? (
-            <button type="button" className="btn-ghost" onClick={() => setNavOpen(false)}>
-              Close
-            </button>
-          ) : null}
           <search>
-            <form role="search" onSubmit={(event: FormEvent) => event.preventDefault()}>
+            <form
+              className="search"
+              role="search"
+              onSubmit={(event: FormEvent) => event.preventDefault()}
+            >
+              <SearchIcon />
               <label className="sr-only" htmlFor="nav-search">
                 Search the sidebar
               </label>
@@ -200,18 +210,21 @@ export function Shell() {
             }}
           />
           <section className="today" aria-labelledby="today-title">
-            <h2 id="today-title">Today (UTC)</h2>
-            <p className="hint">{utcDay()}</p>
+            <h2 id="today-title">Today</h2>
             {today.length === 0 ? <p className="hint">Nothing recent for this filter.</p> : null}
             {today.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                className="today-item"
+                className="today-item hist"
                 onClick={() => go(item.kind === 'approval' ? '/queue' : '/log')}
               >
-                {item.title}
-                <small>{item.detail}</small>
+                <span>{item.title}</span>
+                {item.amount ? (
+                  <span className={item.kind === 'approval' ? 'amt warn' : 'amt'}>
+                    {item.amount}
+                  </span>
+                ) : null}
               </button>
             ))}
           </section>
@@ -223,80 +236,86 @@ export function Shell() {
             node?.setAttribute('commandfor', 'settings-dialog');
           }}
           type="button"
-          className="machine"
+          className="machine user"
           onClick={openSettings}
         >
-          <strong>This computer</strong>
-          <span>localhost:{port}</span>
-        </button>
-      </aside>
-      <header className="topbar" inert={drawerOpen ? true : undefined}>
-        <button
-          ref={menuRef}
-          type="button"
-          className="btn-ghost hamburger"
-          aria-expanded={narrow ? drawerOpen : !collapsed}
-          aria-controls="sidebar"
-          onClick={toggleNav}
-        >
-          {narrow ? (navOpen ? 'Close' : 'Menu') : collapsed ? 'Show sidebar' : 'Hide sidebar'}
-        </button>
-        <h1 className="top-title">{title}</h1>
-        <p className="status-pill" data-state={live}>
-          {liveLabel(live)}
-        </p>
-        <div className="top-spacer" />
-        <label className="sr-only" htmlFor={filterId}>
-          All apps
-        </label>
-        <select
-          id={filterId}
-          className="app-filter"
-          value={app}
-          onChange={(event) => setApp(event.target.value)}
-        >
-          <option value="">All apps</option>
-          {apps.map((item) => (
-            <option key={item.name} value={item.name}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-        <button
-          id="alerts-button"
-          type="button"
-          className="btn-ghost"
-          popoverTarget="alert-popover"
-          aria-haspopup="dialog"
-          aria-label={
-            pendingCount > 0 ? `${pendingCount} pending approvals` : 'No pending approvals'
-          }
-          onClick={() => {
-            if (!supportsPopover()) go('/queue');
-          }}
-        >
-          Alerts
-          <span className="badge" data-pending-count={pendingCount} hidden={pendingCount === 0}>
-            {pendingCount}
+          <span className="avatar" aria-hidden="true">
+            S
+          </span>
+          <span>
+            <strong>This computer</strong>
+            <span>localhost:{port}</span>
           </span>
         </button>
-        <div id="alert-popover" popover="auto" className="popover">
-          <p>{pendingCount === 0 ? 'Nothing is waiting.' : `${pendingCount} waiting.`}</p>
-          <ul>
-            {pending.slice(0, 4).map((row) => (
-              <li key={row.id}>
-                {row.app} · {formatUsd(row.estimateUsd)}
-              </li>
-            ))}
-          </ul>
-          <button type="button" className="btn" onClick={() => go('/queue')}>
-            Open queue
+      </aside>
+      <div className="main-col">
+        <header className="topbar" inert={drawerOpen ? true : undefined}>
+          <button
+            ref={menuRef}
+            type="button"
+            className="icon-btn menu-btn"
+            aria-expanded={narrow ? drawerOpen : !collapsed}
+            aria-controls="sidebar"
+            aria-label={narrow ? (navOpen ? 'Close sidebar' : 'Open sidebar') : 'Show sidebar'}
+            onClick={toggleNav}
+          >
+            <SidebarIcon />
           </button>
-        </div>
-      </header>
-      <main id="main" className="main" inert={drawerOpen ? true : undefined}>
-        <Page path={path} />
-      </main>
+          <h1 className="top-title">{title}</h1>
+          <p className="status-pill" data-state={live}>
+            {live === 'live' ? 'Live · SSE connected' : live === 'demo' ? 'Demo' : liveLabel(live)}
+          </p>
+          <div className="top-spacer" />
+          <label className="sr-only" htmlFor={filterId}>
+            All apps
+          </label>
+          <select
+            id={filterId}
+            className="app-filter"
+            value={app}
+            onChange={(event) => setApp(event.target.value)}
+          >
+            <option value="">All apps</option>
+            {apps.map((item) => (
+              <option key={item.name} value={item.name}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <button
+            id="alerts-button"
+            type="button"
+            className="icon-btn bell"
+            popoverTarget="alert-popover"
+            aria-haspopup="dialog"
+            aria-label={
+              pendingCount > 0 ? `${pendingCount} pending approvals` : 'No pending approvals'
+            }
+            onClick={() => {
+              if (!supportsPopover()) go('/queue');
+            }}
+          >
+            <BellIcon />
+            <span className="pip" data-pending-count={pendingCount} hidden={pendingCount === 0} />
+          </button>
+          <div id="alert-popover" popover="auto" className="popover">
+            <p>{pendingCount === 0 ? 'Nothing is waiting.' : `${pendingCount} waiting.`}</p>
+            <ul>
+              {pending.slice(0, 4).map((row) => (
+                <li key={row.id}>
+                  {row.app} · {formatUsd(row.estimateUsd)}
+                </li>
+              ))}
+            </ul>
+            <button type="button" className="btn" onClick={() => go('/queue')}>
+              Open queue
+            </button>
+          </div>
+        </header>
+        <main id="main" className="main" inert={drawerOpen ? true : undefined}>
+          <Page path={path} />
+        </main>
+      </div>
       <SettingsDialog dialogRef={dialogRef} onClose={onSettingsClose} />
       <QueueNotice message={notice} onDismiss={dismissNotice} onOpen={() => go('/queue')} />
     </div>
@@ -404,8 +423,11 @@ function NavGroup({
 }) {
   if (items.length === 0) return null;
   return (
-    <details className="nav-group" open>
-      <summary>{title}</summary>
+    <details className="nav-group sect" open>
+      <summary>
+        <Chevron />
+        {title}
+      </summary>
       <nav aria-label={title}>
         {items.map((item) => (
           <NavLink
@@ -416,6 +438,7 @@ function NavGroup({
             viewTransition={viewTransition}
             onClick={onNavigate}
           >
+            <NavIcon to={item.to} />
             {item.label}
             {item.to === '/queue' ? (
               <span className="badge" data-pending-count={pendingCount}>
@@ -426,6 +449,122 @@ function NavGroup({
         ))}
       </nav>
     </details>
+  );
+}
+
+function SidebarIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3-3" />
+    </svg>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      aria-hidden="true"
+    >
+      <path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8" />
+      <path d="M10 19a2 2 0 0 0 4 0" />
+    </svg>
+  );
+}
+
+function Chevron() {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      aria-hidden="true"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+function NavIcon({ to }: { to: string }) {
+  const common = {
+    width: 15,
+    height: 15,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.7,
+    'aria-hidden': true,
+  } as const;
+  if (to === '/') {
+    return (
+      <svg {...common}>
+        <rect x="3" y="3" width="7" height="7" rx="1" />
+        <rect x="14" y="3" width="7" height="7" rx="1" />
+        <rect x="3" y="14" width="7" height="7" rx="1" />
+        <rect x="14" y="14" width="7" height="7" rx="1" />
+      </svg>
+    );
+  }
+  if (to === '/queue') {
+    return (
+      <svg {...common}>
+        <path d="M4 6h16M4 12h10M4 18h16" />
+      </svg>
+    );
+  }
+  if (to === '/log') {
+    return (
+      <svg {...common}>
+        <path d="M4 6h16M4 12h16M4 18h10" />
+      </svg>
+    );
+  }
+  if (to === '/providers') {
+    return (
+      <svg {...common}>
+        <path d="M8 7h13M8 12h13M8 17h13M3 7h.01M3 12h.01M3 17h.01" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
   );
 }
 
@@ -444,15 +583,17 @@ function todayItems(
     ...pending.map((row) => ({
       id: `approval-${row.id}`,
       kind: 'approval' as const,
-      title: `${row.app} waiting`,
-      detail: `${row.model} · ${formatUsd(row.estimateUsd)}${row.known === false ? ' · unknown model' : ''}`,
+      title: `Pending · ${row.app}`,
+      detail: row.model,
+      amount: formatUsd(row.estimateUsd),
       app: row.app,
     })),
     ...recent.map((row) => ({
       id: `log-${row.id}`,
       kind: 'request' as const,
-      title: `${row.app} · ${row.provider}`,
-      detail: `${row.model} · $${row.costUsd.toFixed(4)}${row.known === false ? ' · unknown price' : ''}`,
+      title: `${row.app} · ${row.model}`,
+      detail: row.provider,
+      amount: `$${row.costUsd.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}`,
       app: row.app,
     })),
   ];

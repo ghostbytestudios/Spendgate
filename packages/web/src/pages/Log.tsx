@@ -74,7 +74,7 @@ export function LogPage() {
 
   const rows = log.data?.entries ?? [];
   return (
-    <section>
+    <section className="page-pad">
       <search>
         <form className="filters" aria-labelledby="filter-title" onSubmit={onSubmit}>
           <h2 id="filter-title" className="sr-only">
