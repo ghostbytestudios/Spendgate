@@ -14,6 +14,7 @@ import {
   type UsageFilter,
   type UsageRow,
 } from '@spndr/core';
+import type { ApprovalQueue } from './approvals.js';
 import { type EventHub } from './events.js';
 import { errorBody, readBody, sendJson } from './http.js';
 
@@ -26,12 +27,20 @@ const CapBodySchema = z
 
 const AppBodySchema = z.object({ name: z.string() }).strict();
 const KeyBodySchema = z.object({ key: z.string() }).strict();
+const ApprovalRuleSchema = z
+  .object({
+    aboveUsd: z.number().finite().min(0).max(1_000_000).nullable(),
+    timeoutSeconds: z.number().int().min(1).max(86_400).optional(),
+  })
+  .strict();
+const DecisionSchema = z.object({ decision: z.enum(['allow', 'deny']) }).strict();
 
 export interface ApiContext {
   store: Store;
   keystore: KeyStore;
   pricing: PricingTable;
   events: EventHub;
+  approvals: ApprovalQueue;
   port: number;
   startedAt: number;
 }
@@ -156,6 +165,54 @@ export async function handleApi(
       sendJson(res, 200, { ok: true, entries: rows.map(usageJson) });
       return true;
     }
+    if (method === 'GET' && path === '/approvals') {
+      const status = url.searchParams.get('status');
+      const rows =
+        status === 'pending' || status === 'allowed' || status === 'denied' || status === 'expired'
+          ? context.store.listApprovals(status)
+          : context.store.listApprovals();
+      sendJson(res, 200, { ok: true, approvals: rows.map(approvalJson) });
+      return true;
+    }
+    const approvalRule = /^\/apps\/([^/]+)\/approval$/.exec(path);
+    if (approvalRule && method === 'GET') {
+      const name = decodeURIComponent(approvalRule[1] ?? '');
+      const rule = context.store.getApprovalRuleByName(name);
+      sendJson(res, 200, { ok: true, app: name, rule });
+      return true;
+    }
+    if (approvalRule && method === 'PUT') {
+      const name = decodeURIComponent(approvalRule[1] ?? '');
+      const body = ApprovalRuleSchema.parse(await readJson(req));
+      if (body.aboveUsd === null) {
+        context.store.clearApprovalRule(name);
+      } else {
+        context.store.setApprovalRule(name, body.aboveUsd, (body.timeoutSeconds ?? 120) * 1000);
+      }
+      sendJson(res, 200, {
+        ok: true,
+        app: name,
+        rule: context.store.getApprovalRuleByName(name),
+      });
+      return true;
+    }
+    const decisionMatch = /^\/approvals\/([^/]+)$/.exec(path);
+    if (decisionMatch && method === 'POST') {
+      const id = decodeURIComponent(decisionMatch[1] ?? '');
+      const body = DecisionSchema.parse(await readJson(req));
+      const decision = body.decision === 'allow' ? 'allowed' : 'denied';
+      const held = context.approvals.decide(id, decision === 'allowed' ? 'allowed' : 'denied');
+      if (!held) {
+        sendJson(
+          res,
+          404,
+          errorBody('approval_missing', 'That request is not waiting. It may have timed out.'),
+        );
+        return true;
+      }
+      sendJson(res, 200, { ok: true, id, decision });
+      return true;
+    }
     if (method === 'GET' && path === '/usage') {
       const by = url.searchParams.get('by') ?? 'app';
       if (by !== 'app' && by !== 'provider' && by !== 'model' && by !== 'day') {
@@ -188,6 +245,28 @@ export async function handleApi(
     throw error;
   }
   return true;
+}
+
+function approvalJson(row: {
+  id: string;
+  appName: string;
+  provider: string;
+  model: string;
+  estimateMicros: number;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+}) {
+  return {
+    id: row.id,
+    app: row.appName,
+    provider: row.provider,
+    model: row.model,
+    estimateUsd: row.estimateMicros / 1_000_000,
+    status: row.status,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  };
 }
 
 function healthBody(context: ApiContext): Record<string, unknown> {

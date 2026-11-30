@@ -193,8 +193,8 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
 1. **CLI and local daemon** (this tree). Pass-through proxy, keychain, app tokens, caps, usage log, CI.
 2. **Background service and API.** Done in this tree: `spndr service install` / `uninstall`, versioned
    `/api/v1`, and `/api/v1/events`. The CLI uses that API.
-3. **Approvals.** A rule such as "ask above $X per request", a held-request queue, `spndr approve --watch`,
-   timeout defaults to deny, approval events on the SSE stream.
+3. **Approvals.** Done in this tree: `spndr approvals set <app> --above 0.50`, a held-request queue,
+   `spndr approve --watch`, and a timeout that denies. Approval events go out on `/api/v1/events`.
 4. **Local web dashboard.** Vite, React, Tailwind, and TanStack Query, served by the daemon at `/ui`.
    One-time pairing code, HttpOnly session, CSRF on writes, still localhost only. Pages for overview,
    providers, the approval queue, apps and caps, the audit log, and settings. Keys never reach the browser.

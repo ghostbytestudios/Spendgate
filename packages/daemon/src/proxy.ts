@@ -20,6 +20,7 @@ import {
 } from '@spndr/core';
 import { prepareBody } from './body.js';
 import { errorBody, hasRequestBody, headerValue, readBody, sendJson } from './http.js';
+import type { ApprovalQueue } from './approvals.js';
 import type { EventHub } from './events.js';
 import type { Logger } from './logger.js';
 import { joinUpstream, type ProviderRoute } from './route.js';
@@ -52,6 +53,7 @@ export interface ProxyContext {
   pricing: PricingTable;
   logger: Logger;
   events: EventHub;
+  approvals: ApprovalQueue;
   upstreams: Record<ProviderId, string>;
   fetchImpl: typeof fetch;
   inflight: Set<AbortController>;
@@ -167,6 +169,63 @@ export async function proxyRequest(
       requestId,
     });
     return;
+  }
+
+  const rule = context.store.getApprovalRule(app.id);
+  if (rule && estimate.costMicros > rule.aboveMicros) {
+    const approval = context.store.createApproval({
+      appId: app.id,
+      appName: app.name,
+      provider: route.provider,
+      model: estimate.model,
+      estimateMicros: estimate.costMicros,
+      timeoutMs: rule.timeoutMs,
+      now: context.now(),
+    });
+    context.events.publish({
+      type: 'approval.requested',
+      at: approval.createdAt,
+      id: approval.id,
+      app: app.name,
+      provider: route.provider,
+      model: estimate.model,
+      estimateMicros: estimate.costMicros,
+      expiresAt: approval.expiresAt,
+    });
+    const decision = await context.approvals.hold(approval.id, rule.timeoutMs);
+    const status =
+      decision === 'allowed' ? 'allowed' : decision === 'denied' ? 'denied' : 'expired';
+    context.store.resolveApproval(approval.id, status);
+    context.events.publish({
+      type: 'approval.resolved',
+      at: new Date().toISOString(),
+      id: approval.id,
+      app: app.name,
+      decision: status,
+    });
+    if (decision !== 'allowed') {
+      context.store.release(reservation.reservationId ?? '');
+      context.store.insertUsage(
+        usageFrom(app, route.provider, estimate, requestId, {
+          status: 'rejected',
+          httpStatus: 403,
+          costMicros: 0,
+          costSource: 'none',
+        }),
+      );
+      sendJson(
+        res,
+        403,
+        errorBody(
+          decision === 'expired' ? 'approval_expired' : 'approval_denied',
+          decision === 'expired'
+            ? `No one approved this ${info.label} request before the timeout, so Spndr denied it.`
+            : `This ${info.label} request was denied.`,
+          { approvalId: approval.id, app: app.name },
+        ),
+      );
+      return;
+    }
   }
 
   const controller = new AbortController();

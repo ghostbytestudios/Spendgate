@@ -36,6 +36,23 @@ export type DaemonEvent =
       at: string;
       provider: string;
       action: 'set' | 'removed';
+    }
+  | {
+      type: 'approval.requested';
+      at: string;
+      id: string;
+      app: string;
+      provider: string;
+      model: string;
+      estimateMicros: number;
+      expiresAt: string;
+    }
+  | {
+      type: 'approval.resolved';
+      at: string;
+      id: string;
+      app: string;
+      decision: 'allowed' | 'denied' | 'expired';
     };
 
 type Listener = (event: DaemonEvent) => void;

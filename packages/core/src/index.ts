@@ -57,6 +57,7 @@ export {
   openStore,
   Store,
   type AppRecord,
+  type ApprovalRecord,
   type CreatedApp,
   type InsertUsage,
   type SettleUsage,

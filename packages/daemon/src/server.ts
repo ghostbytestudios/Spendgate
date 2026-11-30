@@ -16,6 +16,7 @@ import {
   type ProviderId,
 } from '@spndr/core';
 import { handleApi } from './api.js';
+import { ApprovalQueue } from './approvals.js';
 import { EventHub } from './events.js';
 import { errorBody, isLoopbackHost, sendJson } from './http.js';
 import { createLogger, type Logger } from './logger.js';
@@ -65,6 +66,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   }
   const inflight = new Set<AbortController>();
   const events = new EventHub();
+  const approvals = new ApprovalQueue();
   let closing = false;
   const startedAt = Date.now();
   const context: ProxyContext = {
@@ -73,6 +75,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     pricing,
     logger,
     events,
+    approvals,
     upstreams,
     fetchImpl: options.fetchImpl ?? fetch,
     inflight,
@@ -158,7 +161,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     }
     if (
       await handleApi(
-        { store, keystore, pricing, events, port: boundPort, startedAt },
+        { store, keystore, pricing, events, approvals, port: boundPort, startedAt },
         req,
         res,
         url,
