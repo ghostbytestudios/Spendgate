@@ -220,6 +220,29 @@ describe('spndr cli', () => {
     expect(cleared.code).toBe(0);
   });
 
+  it('revokes dashboard sessions from the home directory', async () => {
+    const home = tempHome();
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(
+      path.join(home, 'sessions.json'),
+      JSON.stringify({
+        sessions: [{ hash: 'abc', csrf: 'def', createdAt: expiresAt, expiresAt }],
+      }),
+    );
+    const revoked = await capture(['node', 'spndr', '--home', home, 'sessions', 'revoke']);
+    expect(revoked.code).toBe(0);
+    expect(revoked.stdout).toContain('Revoked 1 dashboard session');
+    const stored = JSON.parse(fs.readFileSync(path.join(home, 'sessions.json'), 'utf8')) as {
+      sessions: unknown[];
+    };
+    expect(stored.sessions).toEqual([]);
+
+    const again = await capture(['node', 'spndr', '--home', home, '--json', 'sessions', 'revoke']);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout)).toMatchObject({ ok: true, revoked: 0 });
+  });
+
   it('writes a user service unit without loading it', async () => {
     const home = tempHome();
     const dir = path.join(home, 'unit');

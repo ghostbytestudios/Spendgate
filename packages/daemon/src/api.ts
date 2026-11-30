@@ -17,7 +17,15 @@ import {
 import type { ApprovalQueue } from './approvals.js';
 import { type EventHub } from './events.js';
 import { errorBody, readBody, sendJson } from './http.js';
-import { createPairingCode, csrfMatches, isBrowserRequest, pair, readSession } from './session.js';
+import { bearerMatchesAdmin } from './admin-token.js';
+import {
+  createPairingCode,
+  csrfMatches,
+  isAllowedApiRequest,
+  pair,
+  readSession,
+  type Session,
+} from './session.js';
 
 const CapBodySchema = z
   .object({
@@ -45,8 +53,13 @@ export interface ApiContext {
   port: number;
   startedAt: number;
   home: string;
+  /** Process-local control credential. App `spndr_` tokens are not this. */
+  adminToken: string;
+  /** Echoed by /health so stop can tell this process from a reused pid. */
   nonce: string;
 }
+
+type ApiAuth = { kind: 'admin' } | { kind: 'session'; session: Session };
 
 /** Versioned control API. Returns true when the request was for /api/v1. */
 export async function handleApi(
@@ -59,38 +72,59 @@ export async function handleApi(
   const path = url.pathname.slice('/api/v1'.length) || '/';
   const method = req.method ?? 'GET';
   try {
+    if (!isAllowedApiRequest(req, context.port)) {
+      sendJson(
+        res,
+        403,
+        errorBody('forbidden_origin', 'Spndr only accepts this API from its own loopback origin.'),
+      );
+      return true;
+    }
     if (method === 'POST' && path === '/session/pair') {
       const body = z.object({ code: z.string().trim().min(4).max(32) }).parse(await readJson(req));
-      const session = pair(context.home, body.code, res);
-      if (!session) {
+      const paired = pair(context.home, body.code, res);
+      if (!paired.ok) {
+        if (paired.reason === 'locked') {
+          sendJson(
+            res,
+            429,
+            errorBody(
+              'pairing_backoff',
+              'Too many pairing attempts. Wait a moment, then try again.',
+              { retryAfterMs: paired.retryAfterMs ?? 1000 },
+            ),
+          );
+          return true;
+        }
         sendJson(res, 401, errorBody('pairing_failed', 'That pairing code is not valid.'));
         return true;
       }
-      sendJson(res, 200, { ok: true, csrfToken: session.csrf });
+      sendJson(res, 200, { ok: true, csrfToken: paired.session.csrf });
       return true;
     }
-    if (isBrowserRequest(req)) {
-      const session = readSession(context.home, req);
-      if (!session) {
-        sendJson(res, 401, errorBody('unpaired', 'Pair this browser before using the dashboard.'));
-        return true;
-      }
-      if (
-        method !== 'GET' &&
-        method !== 'HEAD' &&
-        !csrfMatches(session, req.headers['x-csrf-token'])
-      ) {
-        sendJson(res, 403, errorBody('csrf', 'Missing or wrong CSRF token.'));
-        return true;
-      }
+    const auth = authenticate(context, req);
+    if (!auth) {
+      sendJson(
+        res,
+        401,
+        errorBody(
+          'unauthorized',
+          'This API needs the local admin token or a paired dashboard session.',
+        ),
+      );
+      return true;
     }
+    if (auth.kind === 'session' && !csrfSatisfied(auth.session, req, method, path)) {
+      sendJson(res, 403, errorBody('csrf', 'Missing or wrong CSRF token.'));
+      return true;
+    }
+    const browser = auth.kind === 'session';
     if (method === 'GET' && path === '/session') {
-      const session = readSession(context.home, req);
-      if (!session) {
-        sendJson(res, 401, errorBody('unpaired', 'Pair this browser before using the dashboard.'));
+      if (auth.kind === 'admin') {
+        sendJson(res, 200, { ok: true, authenticated: 'admin' });
         return true;
       }
-      sendJson(res, 200, { ok: true, csrfToken: session.csrf });
+      sendJson(res, 200, { ok: true, csrfToken: auth.session.csrf });
       return true;
     }
     if (method === 'POST' && path === '/session/pairing') {
@@ -128,7 +162,7 @@ export async function handleApi(
       const keys = await context.keystore.list();
       sendJson(res, 200, {
         ok: true,
-        keys: isBrowserRequest(req) ? keys.map(({ hint: _hint, ...rest }) => rest) : keys,
+        keys: browser ? keys.map(({ hint: _hint, ...rest }) => rest) : keys,
       });
       return true;
     }
@@ -291,6 +325,49 @@ export async function handleApi(
     throw error;
   }
   return true;
+}
+
+/**
+ * Admin bearer, or a dashboard session.
+ * A presented `Authorization` header that is not the admin token is rejected.
+ * App tokens (`spndr_…`) never authorize this API.
+ */
+function authenticate(context: ApiContext, req: IncomingMessage): ApiAuth | null {
+  if (req.headers.authorization !== undefined) {
+    const presented = parseBearer(req.headers.authorization);
+    if (presented !== null && bearerMatchesAdmin(presented, context.adminToken)) {
+      return { kind: 'admin' };
+    }
+    return null;
+  }
+  const session = readSession(context.home, req);
+  if (!session) return null;
+  return { kind: 'session', session };
+}
+
+function parseBearer(header: string | string[]): string | null {
+  if (Array.isArray(header)) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1] ?? null;
+}
+
+/**
+ * Session calls need the CSRF token as well as the cookie.
+ * GET /session may omit it so the dashboard can learn the token after a reload.
+ * GET /events may omit it because EventSource cannot set headers; the cookie still has to match.
+ */
+function csrfSatisfied(
+  session: Session,
+  req: IncomingMessage,
+  method: string,
+  path: string,
+): boolean {
+  const header = req.headers['x-csrf-token'];
+  if (Array.isArray(header)) return false;
+  const bootstrap =
+    (method === 'GET' || method === 'HEAD') && (path === '/session' || path === '/events');
+  if (bootstrap && (header === undefined || header.length === 0)) return true;
+  return csrfMatches(session, header);
 }
 
 function approvalJson(row: {

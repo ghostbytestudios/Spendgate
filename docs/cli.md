@@ -57,7 +57,7 @@ start the systemd unit again after that stop or a zero exit.
 
 ## Keys
 
-These commands, and apps, caps, log, and usage, need the daemon running (`spndr start`).
+These commands, and apps, caps, log, usage, and approvals, need the daemon running (`spndr start`). The CLI reads `~/.spndr/admin-token` and sends it as a bearer token. The daemon creates that file, mode `0600`, the first time it starts.
 
 ```bash
 spndr keys add openai
@@ -71,3 +71,15 @@ apart. Ollama is listed as "not required".
 
 Do not set `SPNDR_KEYSTORE=memory` on a machine where the keys are real. That variable is how CI and
 `examples/quickstart.sh` run without a keychain.
+
+## Dashboard sessions
+
+```bash
+spndr pair
+spndr sessions revoke
+```
+
+`spndr pair` prints a new pairing code. The code expires after 10 minutes, works once, and the
+dashboard accepts either case. Five wrong attempts discard it. `spndr sessions revoke` deletes every
+dashboard session in the home directory. A browser that was paired has to pair again. The command
+does not need the daemon to be running. The server also expires a session after 30 days.

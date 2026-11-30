@@ -16,6 +16,7 @@ import {
   type PricingTable,
   type ProviderId,
 } from '@spndr/core';
+import { ensureAdminToken } from './admin-token.js';
 import { handleApi } from './api.js';
 import { ApprovalQueue } from './approvals.js';
 import { EventHub } from './events.js';
@@ -46,8 +47,14 @@ export interface CreateDaemonOptions {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   logStderr?: boolean;
+  /** Idle timeout for a non-streaming upstream call. */
   requestTimeoutMs?: number;
+  /** Idle timeout for a streaming upstream call. */
   streamTimeoutMs?: number;
+  /** Hard cap for a non-streaming upstream call. */
+  requestHardTimeoutMs?: number;
+  /** Hard cap for a streaming upstream call. */
+  streamHardTimeoutMs?: number;
   /** Identity echoed by /health. Generated when omitted. */
   nonce?: string;
 }
@@ -59,9 +66,12 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   }
   const home = options.home;
   ensureHome(home);
+  const adminToken = ensureAdminToken(home);
   const config = ensureConfig(home);
   const port = options.port ?? config.port;
   const store = openStore(home);
+  // Requests do not survive a restart. Rows left by a crash would keep counting.
+  store.discardReservations();
   const keystore = options.keystore ?? createKeyStore(home);
   const pricing = options.pricing ?? loadPricing(home);
   const logger = createLogger(home, { stderr: options.logStderr });
@@ -92,6 +102,12 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
       ? { requestTimeoutMs: options.requestTimeoutMs }
       : {}),
     ...(options.streamTimeoutMs !== undefined ? { streamTimeoutMs: options.streamTimeoutMs } : {}),
+    ...(options.requestHardTimeoutMs !== undefined
+      ? { requestHardTimeoutMs: options.requestHardTimeoutMs }
+      : {}),
+    ...(options.streamHardTimeoutMs !== undefined
+      ? { streamHardTimeoutMs: options.streamHardTimeoutMs }
+      : {}),
   };
 
   const server = http.createServer((req, res) => {
@@ -139,7 +155,9 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
 
   const boundPort = address.port;
   const pairing = ensurePairingCode(home);
-  if (pairing) logger.info('A pairing code is waiting in the Spndr home directory.');
+  if (pairing) {
+    logger.info('A pairing code is waiting in the Spndr home directory. It expires in 10 minutes.');
+  }
   logger.info(`listening on http://127.0.0.1:${boundPort}`);
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -179,7 +197,18 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     }
     if (
       await handleApi(
-        { store, keystore, pricing, events, approvals, port: boundPort, startedAt, home, nonce },
+        {
+          store,
+          keystore,
+          pricing,
+          events,
+          approvals,
+          port: boundPort,
+          startedAt,
+          home,
+          adminToken,
+          nonce,
+        },
         req,
         res,
         url,
@@ -212,9 +241,9 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
       if (closing) return;
       closing = true;
       // server.close() waits for open connections. A dashboard SSE stream never
-      // ends on its own, so the in-flight cleanup below it never ran and stop
-      // SIGKILLed the process. End those streams, deny held approvals, and abort
-      // upstream work first, then drop whatever sockets remain.
+      // ends on its own, so end those streams, deny held approvals, and abort
+      // upstream work first. The abort path settles or releases each reservation
+      // before the socket is closed.
       events.endStreams();
       approvals.denyAll();
       await new Promise((resolve) => setImmediate(resolve));
@@ -223,9 +252,9 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
       while (inflight.size > 0 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
+      server.closeIdleConnections();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
-        server.closeAllConnections();
       });
       store.close();
       logger.close();

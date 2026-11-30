@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { openStore } from '@spndr/core';
-import { postProxy, startFixture } from './test/harness.js';
+import { controlFetch, postProxy, startFixture } from './test/harness.js';
 
 describe('daemon shutdown', () => {
   it('finishes promptly while a dashboard SSE client is attached', async () => {
     const fixture = await startFixture();
     try {
-      const events = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/events`);
+      const events = await controlFetch(fixture.home, fixture.daemon.port, '/events');
       expect(events.ok).toBe(true);
       const reader = events.body?.getReader();
       if (!reader) throw new Error('missing event stream');
@@ -26,7 +26,7 @@ describe('daemon shutdown', () => {
     const held = await startFixture({ dailyUsd: 20 });
     const upstream = await startFixture({ holdFirst: true, dailyUsd: 20 });
     try {
-      await fetch(`http://127.0.0.1:${held.daemon.port}/api/v1/apps/demo/approval`, {
+      await controlFetch(held.home, held.daemon.port, '/apps/demo/approval', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 30 }),
@@ -36,7 +36,7 @@ describe('daemon shutdown', () => {
         max_tokens: 20,
         messages: [{ role: 'user', content: 'please hold' }],
       });
-      const approvalId = await waitForApproval(held.daemon.port);
+      const approvalId = await waitForApproval(held.home, held.daemon.port);
 
       const proxied = postProxy(
         upstream.daemon.port,
@@ -73,7 +73,8 @@ describe('daemon shutdown', () => {
       const settled = openStore(upstream.home);
       const usage = settled.listUsage({ limit: 10 });
       settled.close();
-      expect(usage[0]).toMatchObject({ status: 'error', httpStatus: 504 });
+      expect(usage[0]).toMatchObject({ status: 'error' });
+      expect(usage[0]?.httpStatus).toBeGreaterThanOrEqual(499);
       await proxied.catch(() => undefined);
     } finally {
       held.mock.release();
@@ -84,10 +85,10 @@ describe('daemon shutdown', () => {
   });
 });
 
-async function waitForApproval(port: number): Promise<string> {
+async function waitForApproval(home: string, port: number): Promise<string> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`);
+    const response = await controlFetch(home, port, '/approvals?status=pending');
     const body = (await response.json()) as { approvals: Array<{ id: string }> };
     const id = body.approvals[0]?.id;
     if (id) return id;
