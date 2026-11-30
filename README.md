@@ -1,2 +1,208 @@
-# Spendgate
-Local-first API key and spend-cap proxy for AI providers. CLI + local daemon; keys stay in your OS keychain.
+# Spndr
+
+[![CI](https://github.com/ghostbytestudios/Spendgate/actions/workflows/ci.yml/badge.svg)](https://github.com/ghostbytestudios/Spendgate/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+Spndr is a local-first API key and spend-cap proxy for AI providers.
+
+Your apps talk to Spndr on `127.0.0.1`. Spndr checks the app's daily and monthly cap, swaps the app's
+`spndr_` token for the real provider key, and forwards the request. Provider keys stay in the OS
+keychain. The usage log records tokens, cost, and status. It does not record prompts or completions.
+
+The GitHub repository is [ghostbytestudios/Spendgate](https://github.com/ghostbytestudios/Spendgate)
+until it is renamed to Spndr. GitHub redirects the old URL, so these links keep working after the rename.
+
+Phase 1 is the CLI and the local daemon. There is no Electron app, no tray icon, no installer, and no
+web dashboard yet.
+
+## Privacy
+
+- The daemon binds to **127.0.0.1 only** and rejects any other `Host` header.
+- Provider keys are stored in the **OS keychain** (service name `spndr`). They are not written to disk
+  and they are not logged. If the keychain cannot be opened, Spndr stops. It does not fall back to a file.
+- Each app gets a **`spndr_` token**, shown once. The database stores a SHA-256 hash and a four-character hint.
+- The sqlite log stores app, provider, model, token counts, cost, status, and time. **Not** request or
+  response bodies.
+- There is **no telemetry** and no account.
+- `SPNDR_KEYSTORE=memory` and `SPNDR_UPSTREAM_*` are test hooks. Memory mode writes keys in plaintext
+  under the Spndr home directory. Do not use it for real keys. See [docs/privacy.md](docs/privacy.md).
+
+## Quickstart
+
+Needs Node.js 22 or newer and pnpm 10. This path uses a mock provider, so you do not need a real API key.
+
+```bash
+pnpm install
+pnpm build
+bash examples/quickstart.sh
+```
+
+The script starts a mock OpenAI server, stores a fake key, creates an app with a $5 daily cap, starts
+the daemon, sends a normal request and a streaming request, and prints `spndr log`. It also checks that
+the prompt and the provider key never landed in the database or the daemon log.
+
+### Use a real provider
+
+```bash
+pnpm install
+pnpm build
+node packages/cli/dist/main.js keys add openai
+node packages/cli/dist/main.js apps add my-app
+node packages/cli/dist/main.js caps set my-app daily 5
+node packages/cli/dist/main.js start
+```
+
+`keys add` asks for the key in the terminal and does not echo it. `apps add` prints the `spndr_` token
+once. Point an OpenAI-compatible client at the proxy and use that token as the API key:
+
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:8787/openai/v1 \
+OPENAI_API_KEY=spndr_... \
+node examples/chat.mjs http://127.0.0.1:8787/openai/v1/chat/completions spndr_... once "Hello"
+```
+
+Then:
+
+```bash
+node packages/cli/dist/main.js log --tail 20
+node packages/cli/dist/main.js usage --by app
+```
+
+After `pnpm build`, `pnpm spndr -- status` runs the same CLI.
+
+| Provider   | Base URL the app should use           | Auth Spndr expects     |
+| ---------- | ------------------------------------- | ---------------------- |
+| OpenAI     | `http://127.0.0.1:8787/openai/v1`     | `Bearer spndr_...`     |
+| Anthropic  | `http://127.0.0.1:8787/anthropic`     | `x-api-key: spndr_...` |
+| OpenRouter | `http://127.0.0.1:8787/openrouter/v1` | `Bearer spndr_...`     |
+| Ollama     | `http://127.0.0.1:8787/ollama`        | `Bearer spndr_...`     |
+
+Ollama does not need a provider key. The other three do. Streaming responses (SSE) are passed through.
+For OpenAI and OpenRouter streams, Spndr adds `stream_options.include_usage` so the final event carries
+token counts. See [docs/proxy.md](docs/proxy.md).
+
+## CLI
+
+Global flags work before or after the command:
+
+| Flag           | Meaning                               |
+| -------------- | ------------------------------------- |
+| `--json`       | Print one JSON object on stdout       |
+| `--home <dir>` | Config directory (default `~/.spndr`) |
+
+`SPNDR_HOME` sets the same directory. Files live there: `config.json`, `spndr.sqlite`, `daemon.json`,
+`daemon.log`. A `pricing.json` in that directory overrides the shipped price table.
+
+| Command                                        | What it does                                                                |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `spndr start [--port 8787] [--foreground]`     | Start the daemon. Default is to detach.                                     |
+| `spndr stop`                                   | Stop it. Safe to run when it is already stopped.                            |
+| `spndr status`                                 | Pid, port, and `/health`.                                                   |
+| `spndr keys add <provider> [--key <key>]`      | Store a provider key in the OS keychain.                                    |
+| `spndr keys list`                              | Set or not set, plus the last four characters.                              |
+| `spndr keys remove <provider>`                 | Delete a provider key.                                                      |
+| `spndr apps add <name>`                        | Create an app and print its token once.                                     |
+| `spndr apps list`                              | Apps, token hints, and caps.                                                |
+| `spndr apps remove <name>`                     | Revoke a token. Usage history stays.                                        |
+| `spndr caps set <app> daily <usd>`             | Set the daily cap. `monthly` works the same way.                            |
+| `spndr caps set <app> --daily 5 --monthly 40`  | Set both.                                                                   |
+| `spndr caps get <app>`                         | Show the caps.                                                              |
+| `spndr caps clear <app> [--daily] [--monthly]` | Clear one or both. A missing flag clears both.                              |
+| `spndr log [--tail 20] [--follow]`             | Recent usage rows. `--app`, `--provider`, `--status`, `--since`, `--until`. |
+| `spndr log --csv usage.csv`                    | Export rows. `--csv -` writes to stdout.                                    |
+| `spndr usage [--by app]`                       | Totals by `app`, `provider`, `model`, or `day`.                             |
+| `spndr usage --csv spend.csv`                  | Export the summary.                                                         |
+
+Dollar amounts look like `5` or `12.50`. `0` blocks every request that has a non-zero estimate. Caps
+reset at UTC midnight (daily) and UTC month start (monthly). Dates accept `YYYY-MM-DD` or a full
+timestamp.
+
+Exit code `0` means the command worked. Exit code `1` means it did not. `status` exits `0` even when
+the daemon is stopped; the output says `running: false`.
+
+More detail is in [docs/cli.md](docs/cli.md).
+
+## Caps and prices
+
+Before a request is forwarded, Spndr estimates input tokens from the JSON text (about 4 characters
+each) and output tokens from `max_tokens` / `max_completion_tokens` / `max_output_tokens`. If none of
+those is set, it assumes 1024 output tokens. That estimate, plus any in-flight reservation, is checked
+against the daily cap and then the monthly cap. Over the cap, the daemon returns **402** and does not
+call the provider:
+
+```json
+{
+  "error": {
+    "type": "spend_cap_exceeded",
+    "message": "This request would exceed the daily spend cap for my-app. ...",
+    "period": "daily",
+    "capUsd": 5,
+    "spentUsd": 4.9,
+    "estimateUsd": 0.2
+  }
+}
+```
+
+After the provider responds, Spndr replaces the estimate with the usage block in the body or, for a
+stream, in the last events. If a successful response has no usage block, the estimate is what gets
+logged and a `~` appears in front of the cost in `spndr log`. Prices come from
+`packages/core/src/pricing.json` (version 1, dated 2026-11-30). Unknown models use a conservative
+provider default so a missing row does not under-count. Copy that file to `~/.spndr/pricing.json` to
+override it. These numbers are for enforcement, not an invoice.
+
+Two requests at once cannot both pass a cap they would share. The reservation is held until the
+response is settled, and a reservation left behind by a crash stops counting after 15 minutes.
+
+## Layout
+
+| Path              | What it is                                                          |
+| ----------------- | ------------------------------------------------------------------- |
+| `packages/core`   | Types, pricing, caps, keystore, sqlite. Published as `@spndr/core`. |
+| `packages/daemon` | The HTTP proxy. `@spndr/daemon`.                                    |
+| `packages/cli`    | The `spndr` command. `@spndr/cli`.                                  |
+| `examples/`       | Mock provider, a tiny client, and the offline quickstart.           |
+
+A later `packages/web` can sit in the same pnpm workspace.
+
+## CI
+
+Every push and pull request runs five checks. Each one is its own job. A failure prints a GitHub
+`::error::` annotation with the command to run locally, and the **CI summary** job lists pass or fail
+for each check.
+
+| Job                         | What it proves                                                             | Local command                                                  |
+| --------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Lint, format, and typecheck | Prettier, ESLint, and `tsc`                                                | `pnpm format:check && pnpm lint && pnpm typecheck`             |
+| Build and unit tests        | Packages build, unit and proxy tests pass                                  | `pnpm build && pnpm test`                                      |
+| Daemon smoke test           | A real process answers `/health`, quickstart works                         | `pnpm build && pnpm test:smoke && bash examples/quickstart.sh` |
+| Spend-cap enforcement       | Over cap is 402, under cap is forwarded, including an in-flight hold       | `pnpm test:caps`                                               |
+| Usage logging               | Rows land in sqlite with tokens and cost, and without prompt or reply text | `pnpm test:usage`                                              |
+
+CI sets `SPNDR_KEYSTORE=memory` so it does not need an OS keychain. Provider calls in tests go to a
+local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
+
+`pnpm check` runs the local commands above.
+
+## Roadmap
+
+1. **CLI and local daemon** (this tree). Pass-through proxy, keychain, app tokens, caps, usage log, CI.
+2. **Background service and API.** `spndr service install` / `uninstall` (per-user launchd on macOS,
+   systemd user unit on Linux). Versioned `GET/POST /api/v1` and one SSE stream at `/api/v1/events`.
+   CLI commands talk to the API.
+3. **Approvals.** A rule such as "ask above $X per request", a held-request queue, `spndr approve --watch`,
+   timeout defaults to deny, approval events on the SSE stream.
+4. **Local web dashboard.** Vite, React, Tailwind, and TanStack Query, served by the daemon at `/ui`.
+   One-time pairing code, HttpOnly session, CSRF on writes, still localhost only. Pages for overview,
+   providers, the approval queue, apps and caps, the audit log, and settings. Keys never reach the browser.
+5. **Release prep.** npm package metadata and a Homebrew formula draft. Nothing is published from CI.
+   Threat model, and a GitHub Pages demo of the dashboard with mock data.
+
+## Contributing
+
+See [CONTRIBUTING](.github/CONTRIBUTING.md). Security reports go through [SECURITY](.github/SECURITY.md),
+not a public issue.
+
+## License
+
+© 2026 Ghostbyte Studios. Spndr is free software: you can share and change it under the
+[GNU General Public License v3.0 or later](LICENSE).

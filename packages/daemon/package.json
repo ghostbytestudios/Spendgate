@@ -1,0 +1,32 @@
+{
+  "name": "@spndr/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Localhost HTTP proxy that injects provider keys and enforces spend caps.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ghostbytestudios/Spendgate.git",
+    "directory": "packages/daemon"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@spndr/core": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@spndr/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "spndr command line.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ghostbytestudios/Spendgate.git",
+    "directory": "packages/cli"
+  },
+  "bin": {
+    "spndr": "./dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import fs from 'node:fs'; fs.chmodSync('dist/main.js', 0o755)\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@spndr/core": "workspace:*",
+    "@spndr/daemon": "workspace:*",
+    "commander": "^12.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

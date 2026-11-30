@@ -1,0 +1,44 @@
+{
+  "name": "spndr",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first API key and spend-cap proxy for AI providers.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.33.4",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ghostbytestudios/Spendgate.git"
+  },
+  "homepage": "https://github.com/ghostbytestudios/Spendgate",
+  "bugs": {
+    "url": "https://github.com/ghostbytestudios/Spendgate/issues"
+  },
+  "scripts": {
+    "build": "pnpm -r run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:caps": "vitest run packages/daemon/src/caps.integration.test.ts",
+    "test:usage": "vitest run packages/daemon/src/usage.integration.test.ts",
+    "test:smoke": "vitest run --config vitest.smoke.config.ts",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:smoke && bash examples/quickstart.sh",
+    "spndr": "node packages/cli/dist/main.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.28.0",
+    "@types/node": "^22.15.30",
+    "eslint": "^9.28.0",
+    "eslint-config-prettier": "^10.1.5",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.33.1",
+    "vitest": "^3.2.4"
+  }
+}

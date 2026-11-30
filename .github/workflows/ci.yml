@@ -1,0 +1,167 @@
+# Lint, typecheck, tests, and the local proxy checks.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-format-typecheck:
+    name: Lint, format, and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Prettier
+        id: prettier
+        run: pnpm format:check
+      - name: ESLint
+        id: eslint
+        if: success()
+        run: pnpm lint
+      - name: Typecheck
+        id: typecheck
+        if: success()
+        run: pnpm typecheck
+      - name: Report check result
+        if: always() && !cancelled()
+        run: node scripts/ci-job-report.mjs "Lint, format, and typecheck" "pnpm format:check && pnpm lint && pnpm typecheck" "${{ steps.prettier.outcome }}" "${{ steps.eslint.outcome }}" "${{ steps.typecheck.outcome }}"
+
+  build-and-test:
+    name: Build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        id: build
+        run: pnpm build
+      - name: Unit and package tests
+        id: tests
+        if: success()
+        run: pnpm test
+      - name: Report check result
+        if: always() && !cancelled()
+        run: node scripts/ci-job-report.mjs "Build and unit tests" "pnpm build && pnpm test" "${{ steps.build.outcome }}" "${{ steps.tests.outcome }}"
+
+  daemon-smoke:
+    name: Daemon smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        id: build
+        run: pnpm build
+      - name: Health check
+        id: health
+        if: success()
+        run: pnpm test:smoke
+      - name: Offline quickstart
+        id: quickstart
+        if: success()
+        run: bash examples/quickstart.sh
+      - name: Report check result
+        if: always() && !cancelled()
+        run: node scripts/ci-job-report.mjs "Daemon smoke test" "pnpm build && pnpm test:smoke && bash examples/quickstart.sh" "${{ steps.build.outcome }}" "${{ steps.health.outcome }}" "${{ steps.quickstart.outcome }}"
+
+  spend-cap:
+    name: Spend-cap enforcement
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Over-cap requests return 402
+        id: caps
+        run: pnpm test:caps
+      - name: Report check result
+        if: always() && !cancelled()
+        run: node scripts/ci-job-report.mjs "Spend-cap enforcement" "pnpm test:caps" "${{ steps.caps.outcome }}"
+
+  usage-log:
+    name: Usage logging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Requests are logged without content
+        id: usage
+        run: pnpm test:usage
+      - name: Report check result
+        if: always() && !cancelled()
+        run: node scripts/ci-job-report.mjs "Usage logging" "pnpm test:usage" "${{ steps.usage.outcome }}"
+
+  summary:
+    name: CI summary
+    if: always() && !cancelled()
+    needs:
+      - lint-format-typecheck
+      - build-and-test
+      - daemon-smoke
+      - spend-cap
+      - usage-log
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Publish CI summary
+        env:
+          RESULT_LINT: ${{ needs.lint-format-typecheck.result }}
+          RESULT_BUILD: ${{ needs.build-and-test.result }}
+          RESULT_SMOKE: ${{ needs.daemon-smoke.result }}
+          RESULT_CAPS: ${{ needs.spend-cap.result }}
+          RESULT_USAGE: ${{ needs.usage-log.result }}
+        run: node scripts/ci-summary.mjs
