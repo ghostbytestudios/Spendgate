@@ -46,10 +46,10 @@ the prompt and the provider key never landed in the database or the daemon log.
 ```bash
 pnpm install
 pnpm build
+node packages/cli/dist/main.js start
 node packages/cli/dist/main.js keys add openai
 node packages/cli/dist/main.js apps add my-app
 node packages/cli/dist/main.js caps set my-app daily 5
-node packages/cli/dist/main.js start
 ```
 
 `keys add` asks for the key in the terminal and does not echo it. `apps add` prints the `spndr_` token

@@ -42,13 +42,14 @@ export SPNDR_HOME="$TMP/home"
 export SPNDR_KEYSTORE=memory
 export SPNDR_UPSTREAM_OPENAI="http://127.0.0.1:${MOCK_PORT}"
 
+# Keys, apps, and caps go through the local API, so the daemon has to be up first.
+DAEMON_PORT="$(node -e 'const net = require("net"); const server = net.createServer(); server.listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });')"
+node "$CLI" start --port "$DAEMON_PORT"
+
 node "$CLI" keys add openai --key sk-test-not-real >/dev/null
 APP_JSON="$(node "$CLI" --json apps add demo)"
 TOKEN="$(node --input-type=module -e 'const parsed = JSON.parse(process.argv[1]); if (!parsed.token) process.exit(1); process.stdout.write(parsed.token)' "$APP_JSON")"
 node "$CLI" caps set demo daily 5 >/dev/null
-
-DAEMON_PORT="$(node -e 'const net = require("net"); const server = net.createServer(); server.listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });')"
-node "$CLI" start --port "$DAEMON_PORT"
 
 PROMPT='hello from quickstart'
 node "$ROOT/examples/chat.mjs" "http://127.0.0.1:${DAEMON_PORT}/openai/v1/chat/completions" "$TOKEN" once "$PROMPT" | grep -q 'hello from the mock'
