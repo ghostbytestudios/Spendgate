@@ -12,8 +12,8 @@ keychain. The usage log records tokens, cost, and status. It does not record pro
 The GitHub repository is [ghostbytestudios/Spendgate](https://github.com/ghostbytestudios/Spendgate)
 until it is renamed to Spndr. GitHub redirects the old URL, so these links keep working after the rename.
 
-Phase 1 is the CLI and the local daemon. There is no Electron app, no tray icon, no installer, and no
-web dashboard yet.
+Phase 1 is the CLI and the local daemon. There is no Electron app, no tray icon, and no installer.
+The daemon serves a local dashboard at `/ui`.
 
 ## Privacy
 
@@ -218,9 +218,11 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
 3. **Approvals.** Done in this tree: `spndr approvals set <app> --above 0.50`, a held-request queue,
    `spndr approve --watch`, and a timeout that denies. Approval events go out on `/api/v1/events`.
 4. **Local web dashboard.** Done in this tree. Open `http://127.0.0.1:8787/ui` after `spndr start`
-   and enter the code from `spndr pair`. Six pages, an HttpOnly session cookie scoped to `/api`, and
-   CSRF on dashboard reads and writes. `spndr sessions revoke` ends those sessions. Provider keys are
-   not shown.
+   and enter the code from `spndr pair`. The console is a collapsible sidebar (Monitor and Configure),
+   a top bar with the live connection, an app filter, and alerts, plus a Settings dialog. `/settings`
+   opens that dialog. The session cookie is HttpOnly, SameSite=Strict, and scoped to `/api`. CSRF
+   covers dashboard reads and writes. The event stream sends the cookie and cannot set the CSRF
+   header. `spndr sessions revoke` ends those sessions. Provider keys are not shown.
 5. **Release prep.** The threat model, a Homebrew formula draft, and a GitHub Pages workflow for a
    mock-data demo are in the tree. npm publish, a real Homebrew tap, and turning Pages on need the
    owner's credentials, so those steps are not done. See [docs/release.md](docs/release.md) and

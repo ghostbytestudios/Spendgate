@@ -3,11 +3,16 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
+import { setUnauthorizedHandler } from './api';
 import { routerBasename } from './basename';
 import './styles.css';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true } },
+});
+
+setUnauthorizedHandler(() => {
+  void queryClient.invalidateQueries({ queryKey: ['session'] });
 });
 
 const root = document.getElementById('root');

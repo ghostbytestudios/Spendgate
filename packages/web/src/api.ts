@@ -1,8 +1,14 @@
 import { demoResponse } from './demo-data';
 
 let csrfToken = '';
+let onUnauthorized: (() => void) | null = null;
 
 const demo = import.meta.env.VITE_SPNDR_DEMO === 'true';
+
+/** Called when a signed-in request comes back unpaired. Pairing itself is not this. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorized = handler;
+}
 
 export function setCsrf(token: string): void {
   csrfToken = token;
@@ -26,6 +32,13 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, { ...init, method, headers, credentials: 'same-origin' });
   const payload = (await response.json()) as { error?: { message?: string } };
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      path !== '/api/v1/session' &&
+      !path.startsWith('/api/v1/session/pair')
+    ) {
+      onUnauthorized?.();
+    }
     throw new ApiError(
       response.status,
       payload.error?.message ?? 'The daemon rejected the request.',
