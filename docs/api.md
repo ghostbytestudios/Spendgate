@@ -1,6 +1,17 @@
 # Local API
 
-The daemon serves a versioned control API on `127.0.0.1` only. The `spndr` CLI uses it for keys, apps, caps, the log, and usage. Start the daemon first (`spndr start`). Management routes do not require an app token. They are reachable only from this machine, and a non-loopback `Host` header is rejected.
+The daemon serves a versioned control API on `127.0.0.1` only. The `spndr` CLI uses it for keys, apps, caps, the log, and usage. Start the daemon first (`spndr start`). A non-loopback `Host` header is rejected.
+
+Every `/api/v1` route needs one of these credentials. A request with neither is rejected, including `curl` with no `Origin` or `Sec-Fetch-Site` header.
+
+- **Admin token.** The first time the daemon starts it writes a random token to `~/.spndr/admin-token` (mode `0600`) and reuses that file on later starts. The CLI reads it and sends `Authorization: Bearer …`. The token does not start with `spndr_`. Comparison is constant time.
+- **Dashboard session.** A paired browser sends the `spndr_session` cookie (`HttpOnly`, `SameSite=Strict`, `Path=/api`) and the `x-csrf-token` header. `GET /session` may omit the CSRF header so the page can learn the token after a reload. `GET /events` may omit it because `EventSource` cannot set headers. The cookie is still required. Other reads and every write need both.
+
+An app token (`spndr_…`) is only for the proxy (`/openai`, `/anthropic`, `/openrouter`, `/ollama`). It never authorizes `/api/v1`. If a request presents an `Authorization` header, that header has to be the admin token. A wrong bearer is not ignored in favor of a cookie.
+
+If the request includes an `Origin` header, it has to be this daemon's own loopback origin: `http://127.0.0.1:<port>`, `http://localhost:<port>`, or `http://[::1]:<port>`. `Sec-Fetch-Site: cross-site` is rejected. That check sits beside the `Host` check.
+
+`POST /api/v1/session/pair` is the one route that does not use those credentials. It takes a pairing code. The code lasts 10 minutes, works once, and the comparison is case-insensitive. A wrong code backs off (1s, then 2s, 4s, and so on, capped at 60s). After 5 failures the code is discarded. `spndr pair` prints a new one. `spndr sessions revoke` deletes every dashboard session. The server also drops a session 30 days after it was issued, even if the browser still has the cookie.
 
 `GET /api/v1/events` is a server-sent event stream. Each event is metadata: an app was added, a cap changed, a key was stored or removed, a request was proxied, or a cap rejected one. Events do not include prompts, completions, or key material.
 

@@ -15,6 +15,7 @@ import {
   type PricingTable,
   type ProviderId,
 } from '@spndr/core';
+import { ensureAdminToken } from './admin-token.js';
 import { handleApi } from './api.js';
 import { ApprovalQueue } from './approvals.js';
 import { EventHub } from './events.js';
@@ -54,6 +55,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   }
   const home = options.home;
   ensureHome(home);
+  const adminToken = ensureAdminToken(home);
   const config = ensureConfig(home);
   const port = options.port ?? config.port;
   const store = openStore(home);
@@ -133,7 +135,9 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
 
   const boundPort = address.port;
   const pairing = ensurePairingCode(home);
-  if (pairing) logger.info('A pairing code is waiting in the Spndr home directory.');
+  if (pairing) {
+    logger.info('A pairing code is waiting in the Spndr home directory. It expires in 10 minutes.');
+  }
   logger.info(`listening on http://127.0.0.1:${boundPort}`);
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -171,7 +175,17 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     }
     if (
       await handleApi(
-        { store, keystore, pricing, events, approvals, port: boundPort, startedAt, home },
+        {
+          store,
+          keystore,
+          pricing,
+          events,
+          approvals,
+          port: boundPort,
+          startedAt,
+          home,
+          adminToken,
+        },
         req,
         res,
         url,

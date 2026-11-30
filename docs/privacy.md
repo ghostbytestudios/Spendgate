@@ -10,6 +10,8 @@ Spndr runs on your machine. It is a proxy, not an account.
 | App tokens        | SHA-256 hash and a 4-character hint in sqlite            |
 | Usage             | sqlite: app, provider, model, tokens, cost, status, time |
 | Daemon state      | `~/.spndr/daemon.json` (pid and port)                    |
+| Admin token       | `~/.spndr/admin-token`, mode `0600`. The CLI sends it    |
+| Dashboard session | A hash and an expiry in `~/.spndr/sessions.json`         |
 | Process log       | `~/.spndr/daemon.log` (route, status, cost, request id)  |
 
 The home directory is created mode `0700`. The database, config, and log are mode `0600`.
@@ -42,4 +44,5 @@ to "keep working".
 
 The listen address is `127.0.0.1`. A connection from another address is dropped. A request whose
 `Host` header is not `127.0.0.1` or `localhost` is rejected with 403, which blocks a browser page on
-another site from calling the proxy through DNS rebinding.
+another site from calling the proxy through DNS rebinding. `/api/v1` also requires the admin token
+or a paired dashboard session, and it rejects an `Origin` that is not this daemon's own host and port.

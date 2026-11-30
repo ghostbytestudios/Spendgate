@@ -22,7 +22,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (demo) return demoResponse(path, method) as T;
   const headers = new Headers(init.headers);
   if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
-  if (method !== 'GET' && method !== 'HEAD') headers.set('x-csrf-token', csrfToken);
+  if (csrfToken) headers.set('x-csrf-token', csrfToken);
   const response = await fetch(path, { ...init, method, headers, credentials: 'same-origin' });
   const payload = (await response.json()) as { error?: { message?: string } };
   if (!response.ok) {

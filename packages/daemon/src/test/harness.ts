@@ -42,6 +42,21 @@ export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: n
   };
 }
 
+/** Call `/api/v1` with the daemon's admin token, the same way the CLI does. */
+export function controlFetch(
+  home: string,
+  port: number,
+  apiPath: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('authorization')) {
+    const token = fs.readFileSync(path.join(home, 'admin-token'), 'utf8').trim();
+    headers.set('authorization', `Bearer ${token}`);
+  }
+  return fetch(`http://127.0.0.1:${port}/api/v1${apiPath}`, { ...init, headers });
+}
+
 export function postProxy(
   port: number,
   token: string,

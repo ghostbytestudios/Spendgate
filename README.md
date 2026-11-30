@@ -91,13 +91,14 @@ Global flags work before or after the command:
 | `--home <dir>` | Config directory (default `~/.spndr`) |
 
 `SPNDR_HOME` sets the same directory. Files live there: `config.json`, `spndr.sqlite`, `daemon.json`,
-`daemon.log`. A `pricing.json` in that directory overrides the shipped price table.
+`daemon.log`, and `admin-token` (mode `0600`). A `pricing.json` in that directory overrides the shipped price table.
 
 | Command                                        | What it does                                                                |
 | ---------------------------------------------- | --------------------------------------------------------------------------- |
 | `spndr start [--port 8787] [--foreground]`     | Start the daemon. Default is to detach.                                     |
 | `spndr stop`                                   | Stop it. Safe to run when it is already stopped.                            |
 | `spndr status`                                 | Pid, port, and `/health`.                                                   |
+| `spndr sessions revoke`                        | End every dashboard session. Pair the browser again.                        |
 | `spndr keys add <provider> [--key <key>]`      | Store a provider key in the OS keychain.                                    |
 | `spndr keys list`                              | Set or not set, plus the last four characters.                              |
 | `spndr keys remove <provider>`                 | Delete a provider key.                                                      |
@@ -116,7 +117,7 @@ Global flags work before or after the command:
 | `spndr service uninstall`                      | Remove that unit.                                                           |
 
 `keys`, `apps`, `caps`, `log`, and `usage` talk to the daemon over `http://127.0.0.1/api/v1`. Start it
-first. The API and the SSE stream are described in [docs/api.md](docs/api.md).
+first. The CLI sends the admin token from the home directory. The API and the SSE stream are described in [docs/api.md](docs/api.md).
 
 Dollar amounts look like `5` or `12.50`. `0` blocks every request that has a non-zero estimate. Caps
 reset at UTC midnight (daily) and UTC month start (monthly). Dates accept `YYYY-MM-DD` or a full
@@ -196,8 +197,9 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
 3. **Approvals.** Done in this tree: `spndr approvals set <app> --above 0.50`, a held-request queue,
    `spndr approve --watch`, and a timeout that denies. Approval events go out on `/api/v1/events`.
 4. **Local web dashboard.** Done in this tree. Open `http://127.0.0.1:8787/ui` after `spndr start`
-   and enter the code from `spndr pair`. Six pages, an HttpOnly session, and CSRF on writes. Provider
-   keys are not shown.
+   and enter the code from `spndr pair`. Six pages, an HttpOnly session cookie scoped to `/api`, and
+   CSRF on dashboard reads and writes. `spndr sessions revoke` ends those sessions. Provider keys are
+   not shown.
 5. **Release prep.** The threat model, a Homebrew formula draft, and a GitHub Pages workflow for a
    mock-data demo are in the tree. npm publish, a real Homebrew tap, and turning Pages on need the
    owner's credentials, so those steps are not done. See [docs/release.md](docs/release.md) and
