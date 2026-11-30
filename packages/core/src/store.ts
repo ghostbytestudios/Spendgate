@@ -441,12 +441,16 @@ export class Store {
     return row ? mapApproval(row) : null;
   }
 
+  /**
+   * Pending rows are the in-memory holds of the process that created them.
+   * Opening the database after a restart means those holds are gone, so every
+   * pending row is expired. A later allow would otherwise 404 while the list
+   * still showed the request as waiting.
+   */
   expireApprovals(now: Date): void {
     this.db
-      .prepare(
-        `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND expires_at <= ?`,
-      )
-      .run(now.toISOString(), now.toISOString());
+      .prepare(`UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`)
+      .run(now.toISOString());
   }
 
   listUsage(filter: UsageFilter): UsageRow[] {

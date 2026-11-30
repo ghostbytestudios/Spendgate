@@ -2,7 +2,7 @@
 
 The daemon listens on `127.0.0.1:8787` unless `spndr start --port` says otherwise.
 
-`GET /health` returns `{ "ok": true, "service": "spndr", "version", "pricingVersion", "uptimeSeconds" }`.
+`GET /health` returns `{ "ok": true, "service": "spndr", "version", "pricingVersion", "uptimeSeconds", "pid", "nonce" }`. The nonce matches `daemon.json` so `spndr stop` can tell this process from a pid that was reused.
 
 The same process serves `/api/v1` for the CLI. See [api.md](api.md).
 
@@ -39,8 +39,9 @@ Non-2xx responses from the provider are passed through so SDKs see the provider'
 provider cannot be reached, Spndr returns **502**. If the attempt exceeds the timeout (120 seconds,
 or 10 minutes for a stream), Spndr returns **504**.
 
-Request bodies are limited to 10 MB (**413**). `SIGTERM` stops new connections, waits up to 5 seconds
-for in-flight work, then aborts what is left.
+Request bodies are limited to 10 MB (**413**). `SIGTERM` stops new work, ends dashboard SSE streams,
+denies held approvals, aborts in-flight upstream requests and lets them settle (up to 5 seconds),
+then closes the remaining sockets.
 
 ## Settlement
 

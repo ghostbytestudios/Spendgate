@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -18,6 +18,14 @@ const StateSchema = z.object({
   port: z.number().int().min(1).max(65535),
   host: z.literal('127.0.0.1'),
   startedAt: z.string(),
+  /** Echoed by /health so a recycled pid is not signaled. */
+  nonce: z.string().min(8).max(128).optional(),
+});
+
+const HealthIdentitySchema = z.object({
+  service: z.literal('spndr'),
+  pid: z.number().int().positive().optional(),
+  nonce: z.string().min(8).optional(),
 });
 
 export type DaemonState = z.infer<typeof StateSchema>;
@@ -110,6 +118,7 @@ async function runForeground(home: string, port: number): Promise<DaemonState> {
     port: handle.port,
     host: '127.0.0.1',
     startedAt: new Date().toISOString(),
+    nonce: handle.nonce,
   };
   writeState(home, state);
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -130,18 +139,130 @@ async function runForeground(home: string, port: number): Promise<DaemonState> {
 
 export async function stopDaemon(home: string): Promise<{ stopped: boolean; pid: number | null }> {
   const state = readState(home);
+  const managed = await stopManagedService(home);
+  if (managed === 'stopped') {
+    // launchctl bootout / systemctl stop owns the process. A recycled pid is
+    // left alone. SIGKILL only if this pid is still Spndr after the manager
+    // returns; under systemd that kill is skipped once systemctl has reaped it,
+    // so Restart=on-failure does not see an outside signal.
+    if (state && isProcessAlive(state.pid) && (await isVerifiedSpndr(state))) {
+      await waitForExit(state.pid, 5_000);
+      if (isProcessAlive(state.pid)) signal(state.pid, 'SIGKILL');
+    }
+    removeState(home);
+    return { stopped: true, pid: state?.pid ?? null };
+  }
+
   if (!state || !isProcessAlive(state.pid)) {
+    if (state) removeState(home);
+    return { stopped: false, pid: null };
+  }
+  if (!(await isVerifiedSpndr(state))) {
     removeState(home);
     return { stopped: false, pid: null };
   }
-  process.kill(state.pid, 'SIGTERM');
-  const deadline = Date.now() + 5_000;
-  while (isProcessAlive(state.pid) && Date.now() < deadline) {
-    await delay(50);
-  }
-  if (isProcessAlive(state.pid)) process.kill(state.pid, 'SIGKILL');
+  signal(state.pid, 'SIGTERM');
+  await waitForExit(state.pid, 5_000);
+  if (isProcessAlive(state.pid)) signal(state.pid, 'SIGKILL');
   removeState(home);
   return { stopped: true, pid: state.pid };
+}
+
+async function stopManagedService(home: string): Promise<'not-installed' | 'stopped' | 'failed'> {
+  const { stopInstalledUnit } = await import('./service.js');
+  const result = await stopInstalledUnit(home);
+  if (!result.installed) return 'not-installed';
+  return result.ok ? 'stopped' : 'failed';
+}
+
+/**
+ * The pid file is not proof. /health must echo the nonce and pid written at
+ * start. If the port does not answer, the command line has to be this Spndr
+ * program before a signal is sent.
+ */
+async function isVerifiedSpndr(state: DaemonState): Promise<boolean> {
+  const probe = await probeHealth(state.port);
+  if (probe.kind === 'unreachable') return commandLineIsSpndr(state.pid);
+  if (probe.kind !== 'spndr') return false;
+  if (state.nonce) {
+    if (probe.nonce !== state.nonce) return false;
+    if (probe.pid === undefined) return commandLineIsSpndr(state.pid);
+    return probe.pid === state.pid;
+  }
+  return commandLineIsSpndr(state.pid);
+}
+
+async function probeHealth(
+  port: number,
+): Promise<
+  { kind: 'unreachable' } | { kind: 'other' } | { kind: 'spndr'; pid?: number; nonce?: string }
+> {
+  let response: Response;
+  try {
+    response = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(1_000),
+    });
+  } catch {
+    return { kind: 'unreachable' };
+  }
+  try {
+    const parsed = HealthIdentitySchema.safeParse(await response.json());
+    if (!response.ok || !parsed.success) return { kind: 'other' };
+    return {
+      kind: 'spndr',
+      ...(parsed.data.pid !== undefined ? { pid: parsed.data.pid } : {}),
+      ...(parsed.data.nonce !== undefined ? { nonce: parsed.data.nonce } : {}),
+    };
+  } catch {
+    return { kind: 'other' };
+  }
+}
+
+function commandLineIsSpndr(pid: number): boolean {
+  const command = processCommandLine(pid);
+  if (!command) return false;
+  let entry = '';
+  try {
+    entry = cliEntryPath();
+  } catch {
+    return false;
+  }
+  return command.includes(entry) && command.includes('--foreground');
+}
+
+function processCommandLine(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === 'linux') {
+    try {
+      return fs.readFileSync(`/proc/${pid}/cmdline`).toString('utf8').replaceAll('\0', ' ').trim();
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === 'darwin') {
+    const result = spawnSync('ps', ['-p', String(pid), '-o', 'command='], {
+      encoding: 'utf8',
+      timeout: 1_000,
+    });
+    if (result.status !== 0 || typeof result.stdout !== 'string') return null;
+    return result.stdout.trim();
+  }
+  return null;
+}
+
+function signal(pid: number, name: NodeJS.Signals): void {
+  try {
+    process.kill(pid, name);
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+    if (code === 'ESRCH') return;
+    throw error;
+  }
+}
+
+async function waitForExit(pid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (isProcessAlive(pid) && Date.now() < deadline) await delay(50);
 }
 
 export async function daemonStatus(home: string): Promise<{

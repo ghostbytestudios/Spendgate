@@ -45,6 +45,7 @@ export interface ApiContext {
   port: number;
   startedAt: number;
   home: string;
+  nonce: string;
 }
 
 /** Versioned control API. Returns true when the request was for /api/v1. */
@@ -322,6 +323,8 @@ function healthBody(context: ApiContext): Record<string, unknown> {
     apiVersion: 1,
     pricingVersion: context.pricing.version,
     uptimeSeconds: Math.round((Date.now() - context.startedAt) / 1000),
+    pid: process.pid,
+    nonce: context.nonce,
   };
 }
 
@@ -450,16 +453,26 @@ function streamEvents(context: ApiContext, req: IncomingMessage, res: ServerResp
     'x-accel-buffering': 'no',
   });
   res.write(`event: hello\ndata: ${JSON.stringify({ service: 'spndr', version: VERSION })}\n\n`);
-  const unsubscribe = context.events.subscribe((event) => {
-    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-  });
+  let stopped = false;
+  let unsubscribe = (): void => {};
+  let untrack = (): void => {};
   const ping = setInterval(() => {
+    if (stopped || res.writableEnded) return;
     res.write(': ping\n\n');
   }, 15_000);
   const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
     clearInterval(ping);
     unsubscribe();
+    untrack();
+    if (!res.writableEnded) res.end();
   };
+  unsubscribe = context.events.subscribe((event) => {
+    if (stopped || res.writableEnded) return;
+    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  });
+  untrack = context.events.trackStream(stop);
   req.on('close', stop);
   res.on('close', stop);
 }

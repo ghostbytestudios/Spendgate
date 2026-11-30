@@ -72,6 +72,7 @@ export async function startMock(options?: { holdFirst?: boolean }): Promise<{
     release: () => releaseHold(),
     close: () =>
       new Promise((resolve, reject) => {
+        server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };

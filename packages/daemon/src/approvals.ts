@@ -24,4 +24,9 @@ export class ApprovalQueue {
     waiter(decision);
     return true;
   }
+
+  /** Deny every hold so shutdown can finish the request and release its reservation. */
+  denyAll(): void {
+    for (const id of [...this.waiting.keys()]) this.decide(id, 'denied');
+  }
 }

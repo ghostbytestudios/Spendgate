@@ -35,7 +35,10 @@ export function renderLaunchd(input: { node: string; entry: string; home: string
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
   <string>${xml(path.join(input.home, 'daemon.log'))}</string>
   <key>StandardErrorPath</key>
@@ -54,6 +57,8 @@ After=default.target
 Type=simple
 ExecStart=${systemdQuote(input.node)} ${systemdQuote(input.entry)} start --foreground
 Environment=SPNDR_HOME=${systemdQuote(input.home)}
+# on-failure does not relaunch after systemctl --user stop or a zero exit.
+# A direct SIGKILL would be a failure and would start the unit again.
 Restart=on-failure
 RestartSec=2
 
@@ -100,6 +105,51 @@ export async function installService(
   }
   const loaded = await loadUnit(unit);
   return loaded;
+}
+
+export interface ServiceStopPlan {
+  command: string;
+  args: string[];
+}
+
+/** How `spndr stop` asks the service manager to stop a unit it installed. */
+export function serviceStopPlan(unit: ServiceUnit): ServiceStopPlan {
+  if (unit.kind === 'systemd') {
+    // A requested stop is not a failure, so Restart=on-failure does not fire.
+    return { command: 'systemctl', args: ['--user', 'stop', 'spndr.service'] };
+  }
+  const uid = process.getuid?.() ?? '';
+  // bootout unloads the job. KeepAlive SuccessfulExit=false is the backstop
+  // when the process exits 0 before launchd would relaunch it.
+  return { command: 'launchctl', args: ['bootout', `gui/${uid}`, unit.file] };
+}
+
+export function installedUnit(home: string): ServiceUnit | null {
+  let unit: ServiceUnit;
+  try {
+    unit = planService(home);
+  } catch (error) {
+    if (error instanceof SpndrError && error.code === 'unsupported_platform') return null;
+    throw error;
+  }
+  return fs.existsSync(unit.file) ? unit : null;
+}
+
+export async function stopInstalledUnit(
+  home: string,
+): Promise<{ installed: false } | { installed: true; ok: boolean; detail: string }> {
+  const unit = installedUnit(home);
+  if (!unit) return { installed: false };
+  const plan = serviceStopPlan(unit);
+  if (process.env.SPNDR_SERVICE_DRY_RUN === '1') {
+    return {
+      installed: true,
+      ok: true,
+      detail: `dry-run: ${plan.command} ${plan.args.join(' ')}`,
+    };
+  }
+  const detail = await runQuiet(plan.command, plan.args);
+  return { installed: true, ok: !detail.startsWith('failed:'), detail };
 }
 
 export async function uninstallServiceAt(

@@ -49,6 +49,12 @@ spndr stop
 `spndr status` prints the pid and port from `daemon.json` and the JSON from `/health`. If the pid is
 gone, the state file is removed and the status is "not running".
 
+`spndr stop` signals that pid only after `/health` echoes the nonce from `daemon.json` (or, if the
+port does not answer, the command line is this Spndr program). A reused pid is not signaled. When a
+user service is installed, stop uses `launchctl bootout` on macOS and `systemctl --user stop` on
+Linux. The launchd job restarts only after an unsuccessful exit, and `Restart=on-failure` does not
+start the systemd unit again after that stop or a zero exit.
+
 ## Keys
 
 These commands, and apps, caps, log, and usage, need the daemon running (`spndr start`).
