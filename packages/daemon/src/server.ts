@@ -15,6 +15,8 @@ import {
   type PricingTable,
   type ProviderId,
 } from '@spndr/core';
+import { handleApi } from './api.js';
+import { EventHub } from './events.js';
 import { errorBody, isLoopbackHost, sendJson } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { proxyRequest, type ProxyContext } from './proxy.js';
@@ -62,6 +64,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     );
   }
   const inflight = new Set<AbortController>();
+  const events = new EventHub();
   let closing = false;
   const startedAt = Date.now();
   const context: ProxyContext = {
@@ -69,6 +72,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     keystore,
     pricing,
     logger,
+    events,
     upstreams,
     fetchImpl: options.fetchImpl ?? fetch,
     inflight,
@@ -150,6 +154,16 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
         pricingVersion: pricing.version,
         uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
       });
+      return;
+    }
+    if (
+      await handleApi(
+        { store, keystore, pricing, events, port: boundPort, startedAt },
+        req,
+        res,
+        url,
+      )
+    ) {
       return;
     }
     const route = matchProvider(url.pathname);

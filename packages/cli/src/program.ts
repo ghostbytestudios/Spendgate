@@ -2,27 +2,24 @@ import { Command, CommanderError } from 'commander';
 import { ZodError } from 'zod';
 import {
   assertProvider,
-  createKeyStore,
   ensureConfig,
   formatUsd,
   microsToUsd,
-  openStore,
   PROVIDERS,
-  proxyBaseUrls,
   redact,
   SpndrError,
   toCsv,
-  TOKEN_PREFIX,
+  usdToMicros,
   VERSION,
   type CapPeriod,
-  type Store,
   type UsageFilter,
   type UsageRow,
 } from '@spndr/core';
+import { apiLog, apiRequest, apiUsage } from './client.js';
 import { type Context, emit, ExitCode, fail, makeContext, type RunIo } from './context.js';
 import { daemonStatus, startDaemon, stopDaemon } from './daemon-control.js';
+import { installService, uninstallServiceAt } from './service.js';
 import {
-  formatCap,
   formatLogRow,
   parsePort,
   parseSince,
@@ -159,18 +156,20 @@ Examples:
           fail(context, `${PROVIDERS[provider].label} does not use a provider key.`);
         }
         const secret = opts.key ?? (await promptSecret(`${PROVIDERS[provider].label} key: `));
-        const store = createKeyStore(context.home);
-        await store.set(provider, secret.trim());
-        if (store.backend === 'memory') {
+        const saved = await apiRequest(context.home, 'POST', `/keys/${provider}`, {
+          key: secret.trim(),
+        });
+        const backend = saved.backend === 'memory' ? 'memory' : 'keychain';
+        if (backend === 'memory') {
           context.error(
             'spndr: SPNDR_KEYSTORE=memory stores this key in plaintext under the Spndr home directory. Tests only.\n',
           );
         }
         const human =
-          store.backend === 'memory'
+          backend === 'memory'
             ? `Stored the ${PROVIDERS[provider].label} key in the test keystore.`
             : `Stored the ${PROVIDERS[provider].label} key in the OS keychain (service "spndr"). It is not written to disk.`;
-        emit(context, human, { ok: true, provider, backend: store.backend });
+        emit(context, human, { ok: true, provider, backend });
       }),
     );
   keys
@@ -178,7 +177,13 @@ Examples:
     .description('Show whether each provider key is set, never the key itself')
     .action(
       act(context, async () => {
-        const statuses = await createKeyStore(context.home).list();
+        const payload = await apiRequest(context.home, 'GET', '/keys');
+        const statuses = payload.keys as Array<{
+          provider: string;
+          required: boolean;
+          set: boolean;
+          hint: string | null;
+        }>;
         const lines = statuses.map((status) => {
           if (!status.required) return `${status.provider}\tnot required`;
           if (!status.set) return `${status.provider}\tnot set`;
@@ -194,7 +199,8 @@ Examples:
     .action(
       act(context, async (providerArg: string) => {
         const provider = assertProvider(providerArg);
-        const removed = await createKeyStore(context.home).delete(provider);
+        const payload = await apiRequest(context.home, 'DELETE', `/keys/${provider}`);
+        const removed = payload.removed === true;
         emit(
           context,
           removed
@@ -212,31 +218,25 @@ Examples:
     .argument('<name>', 'lowercase name, for example cursor')
     .action(
       act(context, async (name: string) => {
-        await withStore(context, async (store) => {
-          const created = store.createApp(name);
-          const config = ensureConfig(context.home);
-          const bases = proxyBaseUrls(config.port);
-          const human = [
-            `Added app ${created.app.name}.`,
-            '',
-            'App token (shown once):',
-            '',
-            `  ${created.token}`,
-            '',
-            'Point the app at Spndr and use this token as the API key:',
-            '',
-            `  OPENAI_BASE_URL=${bases.openai}`,
-            `  OPENAI_API_KEY=${created.token}`,
-            '',
-            'The token is stored as a hash. Spndr cannot show it again.',
-          ].join('\n');
-          emit(context, human, {
-            ok: true,
-            app: created.app.name,
-            token: created.token,
-            baseUrls: bases,
-          });
-        });
+        const created = await apiRequest(context.home, 'POST', '/apps', { name });
+        const token = String(created.token);
+        const app = String(created.app);
+        const bases = created.baseUrls as { openai: string };
+        const human = [
+          `Added app ${app}.`,
+          '',
+          'App token (shown once):',
+          '',
+          `  ${token}`,
+          '',
+          'Point the app at Spndr and use this token as the API key:',
+          '',
+          `  OPENAI_BASE_URL=${bases.openai}`,
+          `  OPENAI_API_KEY=${token}`,
+          '',
+          'The token is stored as a hash. Spndr cannot show it again.',
+        ].join('\n');
+        emit(context, human, created);
       }),
     );
   apps
@@ -244,30 +244,26 @@ Examples:
     .description('List apps, hints, and caps')
     .action(
       act(context, async () => {
-        await withStore(context, async (store) => {
-          const apps = store.listApps();
-          const rows = apps.map((app) => [
-            app.name,
-            `${TOKEN_PREFIX}····${app.tokenHint}`,
-            formatCap(app.dailyMicros),
-            formatCap(app.monthlyMicros),
-            app.createdAt,
-          ]);
-          const human =
-            apps.length === 0
-              ? 'No apps yet. Add one with: spndr apps add <name>'
-              : table(['app', 'token', 'daily', 'monthly', 'created'], rows);
-          emit(context, human, {
-            ok: true,
-            apps: apps.map((app) => ({
-              name: app.name,
-              tokenHint: `${TOKEN_PREFIX}····${app.tokenHint}`,
-              dailyUsd: app.dailyMicros === null ? null : microsToUsd(app.dailyMicros),
-              monthlyUsd: app.monthlyMicros === null ? null : microsToUsd(app.monthlyMicros),
-              createdAt: app.createdAt,
-            })),
-          });
-        });
+        const payload = await apiRequest(context.home, 'GET', '/apps');
+        const apps = payload.apps as Array<{
+          name: string;
+          tokenHint: string;
+          dailyUsd: number | null;
+          monthlyUsd: number | null;
+          createdAt: string;
+        }>;
+        const rows = apps.map((app) => [
+          app.name,
+          app.tokenHint,
+          formatUsdOrNone(app.dailyUsd),
+          formatUsdOrNone(app.monthlyUsd),
+          app.createdAt,
+        ]);
+        const human =
+          apps.length === 0
+            ? 'No apps yet. Add one with: spndr apps add <name>'
+            : table(['app', 'token', 'daily', 'monthly', 'created'], rows);
+        emit(context, human, payload);
       }),
     );
   apps
@@ -276,14 +272,11 @@ Examples:
     .argument('<name>')
     .action(
       act(context, async (name: string) => {
-        await withStore(context, async (store) => {
-          const removed = store.removeApp(name);
-          if (!removed) fail(context, `No app named "${name}".`);
-          emit(context, `Removed app ${name}. Its token no longer works.`, {
-            ok: true,
-            app: name,
-            removed: true,
-          });
+        await apiRequest(context.home, 'DELETE', `/apps/${encodeURIComponent(name)}`);
+        emit(context, `Removed app ${name}. Its token no longer works.`, {
+          ok: true,
+          app: name,
+          removed: true,
         });
       }),
     );
@@ -325,31 +318,27 @@ Examples:
           if (updates.length === 0) {
             fail(context, 'Set a cap with `spndr caps set <app> daily 5` or --daily / --monthly.');
           }
-          await withStore(context, async (store) => {
-            for (const [capPeriod, usd] of updates) store.setCap(app, capPeriod, usd);
-            const saved = store.findAppByName(app);
-            emit(
-              context,
-              updates
-                .map(
-                  ([capPeriod, usd]) =>
-                    `Set the ${capPeriod} cap for ${app} to ${formatUsd(Math.round(usd * 1_000_000))}.`,
-                )
-                .join('\n'),
-              {
-                ok: true,
-                app,
-                dailyUsd:
-                  saved?.dailyMicros === null || saved === null
-                    ? null
-                    : microsToUsd(saved.dailyMicros),
-                monthlyUsd:
-                  saved?.monthlyMicros === null || saved === null
-                    ? null
-                    : microsToUsd(saved.monthlyMicros),
-              },
-            );
-          });
+          const body: { dailyUsd?: number; monthlyUsd?: number } = {};
+          for (const [capPeriod, usd] of updates) {
+            if (capPeriod === 'daily') body.dailyUsd = usd;
+            else body.monthlyUsd = usd;
+          }
+          const saved = await apiRequest(
+            context.home,
+            'PUT',
+            `/apps/${encodeURIComponent(app)}/caps`,
+            body,
+          );
+          emit(
+            context,
+            updates
+              .map(
+                ([capPeriod, usd]) =>
+                  `Set the ${capPeriod} cap for ${app} to ${formatUsd(usdToMicros(usd))}.`,
+              )
+              .join('\n'),
+            saved,
+          );
         },
       ),
     );
@@ -359,20 +348,16 @@ Examples:
     .argument('<app>')
     .action(
       act(context, async (app: string) => {
-        await withStore(context, async (store) => {
-          const saved = store.findAppByName(app);
-          if (!saved) fail(context, `No app named "${app}".`);
-          emit(
-            context,
-            `${app}: daily ${formatCap(saved.dailyMicros)}, monthly ${formatCap(saved.monthlyMicros)}`,
-            {
-              ok: true,
-              app,
-              dailyUsd: saved.dailyMicros === null ? null : microsToUsd(saved.dailyMicros),
-              monthlyUsd: saved.monthlyMicros === null ? null : microsToUsd(saved.monthlyMicros),
-            },
-          );
-        });
+        const saved = (await apiRequest(
+          context.home,
+          'GET',
+          `/apps/${encodeURIComponent(app)}/caps`,
+        )) as { dailyUsd: number | null; monthlyUsd: number | null };
+        emit(
+          context,
+          `${app}: daily ${formatUsdOrNone(saved.dailyUsd)}, monthly ${formatUsdOrNone(saved.monthlyUsd)}`,
+          saved,
+        );
       }),
     );
   caps
@@ -386,13 +371,14 @@ Examples:
         const periods: CapPeriod[] = !opts.daily && !opts.monthly ? ['daily', 'monthly'] : [];
         if (opts.daily) periods.push('daily');
         if (opts.monthly) periods.push('monthly');
-        await withStore(context, async (store) => {
-          store.clearCaps(app, periods);
-          emit(context, `Cleared ${periods.join(' and ')} cap for ${app}.`, {
-            ok: true,
-            app,
-            cleared: periods,
-          });
+        const body: { dailyUsd?: null; monthlyUsd?: null } = {};
+        if (periods.includes('daily')) body.dailyUsd = null;
+        if (periods.includes('monthly')) body.monthlyUsd = null;
+        await apiRequest(context.home, 'PUT', `/apps/${encodeURIComponent(app)}/caps`, body);
+        emit(context, `Cleared ${periods.join(' and ')} cap for ${app}.`, {
+          ok: true,
+          app,
+          cleared: periods,
         });
       }),
     );
@@ -424,20 +410,18 @@ Examples:
           fail(context, 'Follow mode prints text. Omit --json and --csv.');
         }
         const filter = usageFilter(context, opts, parseTail(opts.tail));
-        await withStore(context, async (store) => {
-          const rows = store.listUsage({ ...filter, order: 'desc' }).reverse();
-          if (opts.csv) {
-            writeCsv(context, opts.csv, logCsv(rows), rows.length);
-            return;
-          }
-          if (opts.follow) {
-            await followLog(context, store, filter, rows);
-            return;
-          }
-          const human =
-            rows.length === 0 ? 'No usage yet.' : rows.map((row) => formatLogRow(row)).join('\n');
-          emit(context, human, { ok: true, entries: rows.map(usageJson) });
-        });
+        const rows = await apiLog(context.home, filterQuery(filter));
+        if (opts.csv) {
+          writeCsv(context, opts.csv, logCsv(rows), rows.length);
+          return;
+        }
+        if (opts.follow) {
+          await followLog(context, filter, rows);
+          return;
+        }
+        const human =
+          rows.length === 0 ? 'No usage yet.' : rows.map((row) => formatLogRow(row)).join('\n');
+        emit(context, human, { ok: true, entries: rows.map(usageJson) });
       }),
     );
 
@@ -467,45 +451,78 @@ Examples:
           fail(context, '--by must be app, provider, model, or day.');
         }
         const filter = usageFilter(context, opts, 10_000);
-        await withStore(context, async (store) => {
-          const groups = store.summarize(by, { ...filter, excludeRejected: true });
-          const total = sumGroups(groups);
-          if (opts.csv) {
-            const csv = toCsv([
-              ['bucket', 'requests', 'input_tokens', 'output_tokens', 'cost_usd', 'cost_micros'],
-              ...groups.map((group) => [
-                group.bucket,
-                String(group.requests),
-                String(group.inputTokens),
-                String(group.outputTokens),
-                String(microsToUsd(group.costMicros)),
-                String(group.costMicros),
-              ]),
-            ]);
-            writeCsv(context, opts.csv, csv, groups.length);
-            return;
-          }
-          const rows = groups.map((group) => [
-            group.bucket,
-            String(group.requests),
-            String(group.inputTokens),
-            String(group.outputTokens),
-            formatUsd(group.costMicros),
+        const query = filterQuery(filter);
+        query.set('by', by);
+        const groups = await apiUsage(context.home, query);
+        const total = sumGroups(groups);
+        if (opts.csv) {
+          const csv = toCsv([
+            ['bucket', 'requests', 'input_tokens', 'output_tokens', 'cost_usd', 'cost_micros'],
+            ...groups.map((group) => [
+              group.bucket,
+              String(group.requests),
+              String(group.inputTokens),
+              String(group.outputTokens),
+              String(microsToUsd(group.costMicros)),
+              String(group.costMicros),
+            ]),
           ]);
-          const human =
-            groups.length === 0
-              ? `No spend yet for ${by}.`
-              : `${table(['bucket', 'requests', 'input', 'output', 'cost'], rows)}\n${table(['bucket', 'requests', 'input', 'output', 'cost'], [[total.bucket, String(total.requests), String(total.inputTokens), String(total.outputTokens), formatUsd(total.costMicros)]])}`;
-          emit(context, `Spend by ${by} (UTC)\n\n${human}`, {
-            ok: true,
-            by,
-            groups: groups.map((group) => ({
-              ...group,
-              costUsd: microsToUsd(group.costMicros),
-            })),
-            total: { ...total, costUsd: microsToUsd(total.costMicros) },
-          });
+          writeCsv(context, opts.csv, csv, groups.length);
+          return;
+        }
+        const rows = groups.map((group) => [
+          group.bucket,
+          String(group.requests),
+          String(group.inputTokens),
+          String(group.outputTokens),
+          formatUsd(group.costMicros),
+        ]);
+        const human =
+          groups.length === 0
+            ? `No spend yet for ${by}.`
+            : `${table(['bucket', 'requests', 'input', 'output', 'cost'], rows)}\n${table(['bucket', 'requests', 'input', 'output', 'cost'], [[total.bucket, String(total.requests), String(total.inputTokens), String(total.outputTokens), formatUsd(total.costMicros)]])}`;
+        emit(context, `Spend by ${by} (UTC)\n\n${human}`, {
+          ok: true,
+          by,
+          groups: groups.map((group) => ({
+            ...group,
+            costUsd: microsToUsd(group.costMicros),
+          })),
+          total: { ...total, costUsd: microsToUsd(total.costMicros) },
         });
+      }),
+    );
+
+  const service = program.command('service').description('Run Spndr at login');
+  service
+    .command('install')
+    .description('Install a per-user launchd or systemd unit')
+    .action(
+      act(context, async () => {
+        const result = await installService(context.home);
+        emit(
+          context,
+          result.loaded
+            ? `Installed ${result.file} and started it.`
+            : `Wrote ${result.file}. ${result.detail}`,
+          { ok: true, ...result },
+        );
+      }),
+    );
+  service
+    .command('uninstall')
+    .description('Remove the per-user login service')
+    .action(
+      act(context, async () => {
+        const result = await uninstallServiceAt(context.home);
+        emit(
+          context,
+          result.removed ? `Removed ${result.file}.` : `No service file at ${result.file}.`,
+          {
+            ok: true,
+            ...result,
+          },
+        );
       }),
     );
 
@@ -527,15 +544,6 @@ function act<Args extends unknown[]>(
       fail(context, error instanceof Error ? error.message : 'Unknown error');
     }
   };
-}
-
-async function withStore(context: Context, fn: (store: Store) => Promise<void>): Promise<void> {
-  const store = openStore(context.home);
-  try {
-    await fn(store);
-  } finally {
-    store.close();
-  }
 }
 
 function usageFilter(
@@ -602,9 +610,25 @@ function logCsv(rows: UsageRow[]): string {
   ]);
 }
 
+function filterQuery(filter: UsageFilter): URLSearchParams {
+  const query = new URLSearchParams();
+  query.set('tail', String(filter.limit));
+  if (filter.app) query.set('app', filter.app);
+  if (filter.provider) query.set('provider', filter.provider);
+  if (filter.model) query.set('model', filter.model);
+  if (filter.status) query.set('status', filter.status);
+  if (filter.since) query.set('since', filter.since);
+  if (filter.until) query.set('until', filter.until);
+  return query;
+}
+
+function formatUsdOrNone(usd: number | null): string {
+  if (usd === null) return 'none';
+  return formatUsd(usdToMicros(usd));
+}
+
 async function followLog(
   context: Context,
-  store: Store,
   filter: UsageFilter,
   initial: UsageRow[],
 ): Promise<void> {
@@ -619,7 +643,13 @@ async function followLog(
     const tick = new Promise<'tick'>((resolve) => setTimeout(() => resolve('tick'), 400));
     const winner = await Promise.race([stop.then(() => 'stop' as const), tick]);
     if (winner === 'stop') return;
-    const fresh = store.listUsageAfter(filter, cursor);
+    const query = filterQuery(filter);
+    query.set('order', 'asc');
+    if (cursor) {
+      query.set('after', cursor.createdAt);
+      query.set('afterId', cursor.id);
+    }
+    const fresh = await apiLog(context.home, query);
     for (const row of fresh) {
       context.write(`${formatLogRow(row)}\n`);
       cursor = { createdAt: row.createdAt, id: row.id };

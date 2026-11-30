@@ -4,6 +4,8 @@ The daemon listens on `127.0.0.1:8787` unless `spndr start --port` says otherwis
 
 `GET /health` returns `{ "ok": true, "service": "spndr", "version", "pricingVersion", "uptimeSeconds" }`.
 
+The same process serves `/api/v1` for the CLI. See [api.md](api.md).
+
 ## Routes
 
 The prefix is stripped and the rest of the path and query string are appended to the provider base URL.

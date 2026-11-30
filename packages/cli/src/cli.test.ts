@@ -3,9 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openStore } from '@spndr/core';
+import { createDaemon, type DaemonHandle } from '@spndr/daemon';
+import { removeState, writeState } from './daemon-control.js';
 import { run } from './program.js';
+import { renderLaunchd, renderSystemd } from './service.js';
 
 const homes: string[] = [];
+const daemons: DaemonHandle[] = [];
 let previousKeystore: string | undefined;
 
 beforeEach(() => {
@@ -13,16 +17,35 @@ beforeEach(() => {
   process.env.SPNDR_KEYSTORE = 'memory';
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const daemon of daemons) {
+    removeState(daemon.home);
+    await daemon.close();
+  }
+  daemons.length = 0;
   if (previousKeystore === undefined) delete process.env.SPNDR_KEYSTORE;
   else process.env.SPNDR_KEYSTORE = previousKeystore;
+  delete process.env.SPNDR_SERVICE_DIR;
+  delete process.env.SPNDR_SERVICE_DRY_RUN;
   for (const home of homes) fs.rmSync(home, { recursive: true, force: true });
   homes.length = 0;
 });
 
+async function boot(home: string): Promise<void> {
+  const daemon = await createDaemon({ home, port: 0 });
+  writeState(home, {
+    pid: process.pid,
+    port: daemon.port,
+    host: '127.0.0.1',
+    startedAt: new Date().toISOString(),
+  });
+  daemons.push(daemon);
+}
+
 describe('spndr cli', () => {
   it('creates an app, sets caps, and does not show the token again', async () => {
     const home = tempHome();
+    await boot(home);
     const created = await capture([
       'node',
       'spndr',
@@ -86,6 +109,7 @@ describe('spndr cli', () => {
 
   it('stores a test key without echoing it', async () => {
     const home = tempHome();
+    await boot(home);
     const secret = 'sk-test-UNIQUE-SECRET-9999';
     const added = await capture([
       'node',
@@ -119,6 +143,7 @@ describe('spndr cli', () => {
     const home = tempHome();
     const store = openStore(home);
     const app = store.createApp('cursor');
+    await boot(home);
     store.insertUsage({
       appId: app.app.id,
       appName: 'cursor',
@@ -161,6 +186,31 @@ describe('spndr cli', () => {
     expect(csv).toContain('input_tokens');
     expect(csv).not.toMatch(/prompt|content/);
     expect(fs.statSync(csvPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('writes a user service unit without loading it', async () => {
+    const home = tempHome();
+    const dir = path.join(home, 'unit');
+    process.env.SPNDR_SERVICE_DIR = dir;
+    process.env.SPNDR_SERVICE_DRY_RUN = '1';
+    expect(renderSystemd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home })).toContain(
+      'start --foreground',
+    );
+    expect(renderLaunchd({ node: '/usr/bin/node', entry: '/opt/spndr/main.js', home })).toContain(
+      'com.ghostbytestudios.spndr',
+    );
+    const installed = await capture(['node', 'spndr', '--home', home, 'service', 'install']);
+    expect(installed.code).toBe(0);
+    const unitPath = path.join(
+      dir,
+      process.platform === 'darwin' ? 'com.ghostbytestudios.spndr.plist' : 'spndr.service',
+    );
+    const unit = fs.readFileSync(unitPath, 'utf8');
+    expect(unit).toContain('start');
+    expect(unit).toContain(home);
+    const removed = await capture(['node', 'spndr', '--home', home, 'service', 'uninstall']);
+    expect(removed.code).toBe(0);
+    expect(fs.existsSync(unitPath)).toBe(false);
   });
 });
 
