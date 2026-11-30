@@ -42,7 +42,7 @@ export function QueuePage() {
   }, [activeId, pending, queryClient]);
 
   return (
-    <section aria-keyshortcuts="A D" aria-label="Queue">
+    <section className="page-pad" aria-keyshortcuts="A D" aria-label="Queue">
       <p className="hint">
         A allows the selected request. D denies it. Arrow keys move the selection.
       </p>
@@ -63,12 +63,16 @@ export function QueuePage() {
                 {row.known === false ? ' · Unknown model' : ''}
               </p>
               <div className="decisions">
-                <button type="button" className="btn" onClick={() => void decide(row.id, 'allow')}>
+                <button
+                  type="button"
+                  className="btn allow"
+                  onClick={() => void decide(row.id, 'allow')}
+                >
                   Allow
                 </button>
                 <button
                   type="button"
-                  className="btn-danger"
+                  className="btn deny"
                   onClick={() => void decide(row.id, 'deny')}
                 >
                   Deny

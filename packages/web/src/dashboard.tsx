@@ -31,6 +31,7 @@ export interface ApprovalRow {
   model: string;
   estimateUsd: number;
   createdAt?: string;
+  expiresAt?: string;
   /** False when the model is missing from the price table. */
   known?: boolean;
 }

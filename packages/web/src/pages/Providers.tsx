@@ -41,7 +41,7 @@ export function ProvidersPage() {
   }
 
   return (
-    <section className="stack">
+    <section className="page-pad stack">
       <p className="hint">
         A key is either stored or not. Spndr never sends the key back to this page.
       </p>

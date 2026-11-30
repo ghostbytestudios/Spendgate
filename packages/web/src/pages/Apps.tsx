@@ -40,7 +40,7 @@ export function AppsPage() {
     : '';
 
   return (
-    <section className="stack">
+    <section className="page-pad stack">
       <p role="status" className="hint">
         {message}
       </p>

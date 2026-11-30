@@ -53,180 +53,258 @@ export function SettingsDialog({
     <dialog
       id="settings-dialog"
       ref={dialogRef}
-      className="dialog-settings"
+      className="dialog-settings settings"
       aria-labelledby="settings-title"
       data-unsaved={unsaved ? 'true' : 'false'}
       onClose={onClose}
     >
-      <div className="settings-bar">
-        <button
-          ref={(node) => {
-            node?.setAttribute('command', 'close');
-            node?.setAttribute('commandfor', 'settings-dialog');
-          }}
-          type="button"
-          className="btn-ghost"
-          onClick={() => {
-            if (!supportsInvoker()) dialogRef.current?.close();
-          }}
-        >
-          Back
-        </button>
-        <h1 id="settings-title">Settings</h1>
-        <label className="sr-only" htmlFor="settings-search">
-          Search settings
-        </label>
-        <input
-          id="settings-search"
-          className="settings-search"
-          placeholder="Search settings"
-          value={query}
-          autoFocus
-          ref={(node) => node?.setAttribute('autofocus', '')}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <button type="button" className="btn" onClick={save}>
-          Save
-        </button>
-        {unsaved ? (
-          <p className="unsaved" role="status">
-            Unsaved changes
-          </p>
-        ) : (
-          <p className="hint" role="status">
-            {saved}
-          </p>
-        )}
-      </div>
-      <div className="settings-body">
-        <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={onTabKey}>
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              id={`settings-tab-${item.id}`}
-              aria-controls={`settings-panel-${item.id}`}
-              aria-selected={item.id === tab}
-              tabIndex={item.id === tab ? 0 : -1}
-              onClick={() => setTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        {tabs.length === 0 ? (
-          <p className="settings-panel">No settings match that search.</p>
-        ) : null}
-        {tab === 'general' && tabs.some((item) => item.id === 'general') ? (
-          <div
-            role="tabpanel"
-            id="settings-panel-general"
-            aria-labelledby="settings-tab-general"
-            className="settings-panel"
+      <div className="settings-shell">
+        <nav className="settings-nav">
+          <button
+            ref={(node) => {
+              node?.setAttribute('command', 'close');
+              node?.setAttribute('commandfor', 'settings-dialog');
+            }}
+            type="button"
+            className="back"
+            onClick={() => {
+              if (!supportsInvoker()) dialogRef.current?.close();
+            }}
           >
-            <p>
-              This computer is localhost:{status.data?.port ?? port}. Spndr only answers on this
-              machine.
-            </p>
-            <label className="field">
-              <span>
-                <input
-                  type="checkbox"
-                  checked={openQueue}
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M15 18 9 12l6-6" />
+            </svg>
+            Back
+          </button>
+          <label className="sr-only" htmlFor="settings-search">
+            Search settings
+          </label>
+          <input
+            id="settings-search"
+            className="settings-search"
+            placeholder="Search"
+            value={query}
+            autoFocus
+            ref={(node) => node?.setAttribute('autofocus', '')}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <div className="group-label">General</div>
+          <div className="settings-tabs" role="tablist" aria-label="Settings" onKeyDown={onTabKey}>
+            {tabs
+              .filter((item) => item.id === 'general' || item.id === 'notifications')
+              .map((item) => (
+                <SettingsTabButton key={item.id} item={item} tab={tab} onSelect={setTab} />
+              ))}
+            <div className="group-label">Access</div>
+            {tabs
+              .filter((item) => item.id !== 'general' && item.id !== 'notifications')
+              .map((item) => (
+                <SettingsTabButton key={item.id} item={item} tab={tab} onSelect={setTab} />
+              ))}
+          </div>
+        </nav>
+        <div className="settings-main">
+          {tabs.length === 0 ? (
+            <p className="settings-panel">No settings match that search.</p>
+          ) : null}
+          {tab === 'general' && tabs.some((item) => item.id === 'general') ? (
+            <div
+              role="tabpanel"
+              id="settings-panel-general"
+              aria-labelledby="settings-tab-general"
+              className="settings-panel"
+            >
+              <h2 id="settings-title">General</h2>
+              <div className="settings-row">
+                <div>
+                  <h3>Theme</h3>
+                  <p>
+                    Follows this computer. The dashboard uses the system light or dark appearance.
+                  </p>
+                </div>
+                <div className="fake-select">System</div>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <h3>Open the queue</h3>
+                  <p id="queue-pref-hint">
+                    Jump to a waiting request. This stays on this computer and applies after Save.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className={openQueue ? 'toggle on' : 'toggle'}
+                  aria-pressed={openQueue}
                   aria-describedby="queue-pref-hint"
-                  onChange={(event) => {
-                    setOpenQueue(event.target.checked);
+                  onClick={() => {
+                    setOpenQueue((value) => !value);
                     setSaved('');
                   }}
-                />{' '}
-                Open the queue when a request is waiting
-              </span>
-            </label>
-            <p id="queue-pref-hint" className="hint">
-              This stays on this computer and applies after Save. Until then the open-queue choice
-              is unchanged.
-            </p>
-          </div>
-        ) : null}
-        {tab === 'notifications' && tabs.some((item) => item.id === 'notifications') ? (
-          <div
-            role="tabpanel"
-            id="settings-panel-notifications"
-            aria-labelledby="settings-tab-notifications"
-            className="settings-panel"
-          >
-            <p id="notify-why">
-              Browser notifications are only used when a request is waiting for approval.
-            </p>
-            <button
-              type="button"
-              className="btn"
-              aria-describedby="notify-why"
-              onClick={() =>
-                void enableApprovalNotifications().then((permission) => {
-                  setNote(
-                    permission === 'granted' ? 'Notifications are on.' : 'Notifications stay off.',
-                  );
-                })
-              }
+                >
+                  <i />
+                </button>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <h3>Local only</h3>
+                  <p>
+                    This computer is localhost:{status.data?.port ?? port}. Provider keys stay in
+                    the OS keychain and never reach the browser.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {tab === 'notifications' && tabs.some((item) => item.id === 'notifications') ? (
+            <div
+              role="tabpanel"
+              id="settings-panel-notifications"
+              aria-labelledby="settings-tab-notifications"
+              className="settings-panel"
             >
-              Allow approval notifications
-            </button>
-            <p role="status">{note}</p>
-          </div>
-        ) : null}
-        {tab === 'pairing' && tabs.some((item) => item.id === 'pairing') ? (
-          <div
-            role="tabpanel"
-            id="settings-panel-pairing"
-            aria-labelledby="settings-tab-pairing"
-            className="settings-panel"
-          >
-            <p id="pair-reason">
-              A new pairing code lets another browser on this computer open the dashboard. It is
-              shown once and is not written into the usage log.
-            </p>
-            <button type="button" className="btn" onClick={() => void newCode()}>
-              Create a pairing code
-            </button>
-            {code ? (
-              <p aria-describedby="pair-reason">
-                Pairing code: <strong>{code}</strong>
+              <h2>Notifications</h2>
+              <div className="settings-row">
+                <div>
+                  <h3>Approval notifications</h3>
+                  <p id="notify-why">
+                    Browser notifications are only used when a request is waiting for approval.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn allow"
+                  aria-describedby="notify-why"
+                  onClick={() =>
+                    void enableApprovalNotifications().then((permission) => {
+                      setNote(
+                        permission === 'granted'
+                          ? 'Notifications are on.'
+                          : 'Notifications stay off.',
+                      );
+                    })
+                  }
+                >
+                  Allow
+                </button>
+              </div>
+              <p role="status">{note}</p>
+            </div>
+          ) : null}
+          {tab === 'pairing' && tabs.some((item) => item.id === 'pairing') ? (
+            <div
+              role="tabpanel"
+              id="settings-panel-pairing"
+              aria-labelledby="settings-tab-pairing"
+              className="settings-panel"
+            >
+              <h2>Pairing</h2>
+              <div className="settings-row">
+                <div>
+                  <h3>Pairing code</h3>
+                  <p id="pair-reason">
+                    A new pairing code lets another browser on this computer open the dashboard. It
+                    is shown once and is not written into the usage log.
+                  </p>
+                </div>
+                <button type="button" className="btn allow" onClick={() => void newCode()}>
+                  Create a pairing code
+                </button>
+              </div>
+              {code ? (
+                <p aria-describedby="pair-reason">
+                  Pairing code: <strong>{code}</strong>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {tab === 'service' && tabs.some((item) => item.id === 'service') ? (
+            <div
+              role="tabpanel"
+              id="settings-panel-service"
+              aria-labelledby="settings-tab-service"
+              className="settings-panel"
+            >
+              <h2>Service</h2>
+              <div className="settings-row">
+                <div>
+                  <h3>Start at login</h3>
+                  <p>
+                    Run <code>spndr service install</code> to start Spndr at login (launchd on
+                    macOS, systemd --user on Linux). <code>spndr service uninstall</code> removes
+                    it. The dashboard does not install system services by itself.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {tab === 'about' && tabs.some((item) => item.id === 'about') ? (
+            <div
+              role="tabpanel"
+              id="settings-panel-about"
+              aria-labelledby="settings-tab-about"
+              className="settings-panel"
+            >
+              <h2>About</h2>
+              <div className="settings-row">
+                <div>
+                  <h3>Spndr {status.data?.version ?? '…'}</h3>
+                  <p>
+                    Pricing table {status.data?.pricingVersion ?? '…'}. This page does not contact a
+                    release server. Prompts and completions are not stored.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          <div className="settings-foot">
+            {unsaved ? (
+              <p className="unsaved" role="status">
+                Unsaved changes
               </p>
-            ) : null}
+            ) : (
+              <p className="hint" role="status">
+                {saved}
+              </p>
+            )}
+            <button type="button" className="btn allow" onClick={save}>
+              Save
+            </button>
           </div>
-        ) : null}
-        {tab === 'service' && tabs.some((item) => item.id === 'service') ? (
-          <div
-            role="tabpanel"
-            id="settings-panel-service"
-            aria-labelledby="settings-tab-service"
-            className="settings-panel"
-          >
-            <p>
-              Run <code>spndr service install</code> to start Spndr at login (launchd on macOS,
-              systemd --user on Linux). <code>spndr service uninstall</code> removes it. The
-              dashboard does not install system services by itself.
-            </p>
-          </div>
-        ) : null}
-        {tab === 'about' && tabs.some((item) => item.id === 'about') ? (
-          <div
-            role="tabpanel"
-            id="settings-panel-about"
-            aria-labelledby="settings-tab-about"
-            className="settings-panel"
-          >
-            <p>
-              Spndr {status.data?.version ?? '…'} · pricing table{' '}
-              {status.data?.pricingVersion ?? '…'}. This page does not contact a release server.
-              Prompts and completions are not stored.
-            </p>
-          </div>
-        ) : null}
+        </div>
       </div>
     </dialog>
+  );
+}
+
+function SettingsTabButton({
+  item,
+  tab,
+  onSelect,
+}: {
+  item: SettingsTab;
+  tab: SettingsTab['id'];
+  onSelect: (id: SettingsTab['id']) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      id={`settings-tab-${item.id}`}
+      aria-controls={`settings-panel-${item.id}`}
+      aria-selected={item.id === tab}
+      tabIndex={item.id === tab ? 0 : -1}
+      onClick={() => onSelect(item.id)}
+    >
+      {item.label}
+    </button>
   );
 }
 
