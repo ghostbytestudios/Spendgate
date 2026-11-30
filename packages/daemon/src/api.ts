@@ -17,6 +17,7 @@ import {
 import type { ApprovalQueue } from './approvals.js';
 import { type EventHub } from './events.js';
 import { errorBody, readBody, sendJson } from './http.js';
+import { createPairingCode, csrfMatches, isBrowserRequest, pair, readSession } from './session.js';
 
 const CapBodySchema = z
   .object({
@@ -43,6 +44,7 @@ export interface ApiContext {
   approvals: ApprovalQueue;
   port: number;
   startedAt: number;
+  home: string;
 }
 
 /** Versioned control API. Returns true when the request was for /api/v1. */
@@ -56,6 +58,45 @@ export async function handleApi(
   const path = url.pathname.slice('/api/v1'.length) || '/';
   const method = req.method ?? 'GET';
   try {
+    if (method === 'POST' && path === '/session/pair') {
+      const body = z.object({ code: z.string().trim().min(4).max(32) }).parse(await readJson(req));
+      const session = pair(context.home, body.code, res);
+      if (!session) {
+        sendJson(res, 401, errorBody('pairing_failed', 'That pairing code is not valid.'));
+        return true;
+      }
+      sendJson(res, 200, { ok: true, csrfToken: session.csrf });
+      return true;
+    }
+    if (isBrowserRequest(req)) {
+      const session = readSession(context.home, req);
+      if (!session) {
+        sendJson(res, 401, errorBody('unpaired', 'Pair this browser before using the dashboard.'));
+        return true;
+      }
+      if (
+        method !== 'GET' &&
+        method !== 'HEAD' &&
+        !csrfMatches(session, req.headers['x-csrf-token'])
+      ) {
+        sendJson(res, 403, errorBody('csrf', 'Missing or wrong CSRF token.'));
+        return true;
+      }
+    }
+    if (method === 'GET' && path === '/session') {
+      const session = readSession(context.home, req);
+      if (!session) {
+        sendJson(res, 401, errorBody('unpaired', 'Pair this browser before using the dashboard.'));
+        return true;
+      }
+      sendJson(res, 200, { ok: true, csrfToken: session.csrf });
+      return true;
+    }
+    if (method === 'POST' && path === '/session/pairing') {
+      const code = createPairingCode(context.home);
+      sendJson(res, 200, { ok: true, code });
+      return true;
+    }
     if (method === 'GET' && path === '/health') {
       sendJson(res, 200, healthBody(context));
       return true;
@@ -83,7 +124,11 @@ export async function handleApi(
       return true;
     }
     if (method === 'GET' && path === '/keys') {
-      sendJson(res, 200, { ok: true, keys: await context.keystore.list() });
+      const keys = await context.keystore.list();
+      sendJson(res, 200, {
+        ok: true,
+        keys: isBrowserRequest(req) ? keys.map(({ hint: _hint, ...rest }) => rest) : keys,
+      });
       return true;
     }
     const keyMatch = /^\/keys\/([^/]+)$/.exec(path);

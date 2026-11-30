@@ -22,6 +22,8 @@ import { errorBody, isLoopbackHost, sendJson } from './http.js';
 import { createLogger, type Logger } from './logger.js';
 import { proxyRequest, type ProxyContext } from './proxy.js';
 import { matchProvider } from './route.js';
+import { ensurePairingCode } from './session.js';
+import { serveUi } from './ui.js';
 
 export interface DaemonHandle {
   host: '127.0.0.1';
@@ -130,6 +132,8 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   }
 
   const boundPort = address.port;
+  const pairing = ensurePairingCode(home);
+  if (pairing) logger.info('A pairing code is waiting in the Spndr home directory.');
   logger.info(`listening on http://127.0.0.1:${boundPort}`);
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -149,6 +153,12 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
       return;
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/ui') {
+      res.writeHead(302, { location: '/ui/' });
+      res.end();
+      return;
+    }
+    if (serveUi(req, res, url.pathname)) return;
     if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/health/')) {
       sendJson(res, 200, {
         ok: true,
@@ -161,7 +171,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     }
     if (
       await handleApi(
-        { store, keystore, pricing, events, approvals, port: boundPort, startedAt },
+        { store, keystore, pricing, events, approvals, port: boundPort, startedAt, home },
         req,
         res,
         url,

@@ -195,9 +195,9 @@ local stub. Nothing in CI contacts OpenAI, Anthropic, OpenRouter, or Ollama.
    `/api/v1`, and `/api/v1/events`. The CLI uses that API.
 3. **Approvals.** Done in this tree: `spndr approvals set <app> --above 0.50`, a held-request queue,
    `spndr approve --watch`, and a timeout that denies. Approval events go out on `/api/v1/events`.
-4. **Local web dashboard.** Vite, React, Tailwind, and TanStack Query, served by the daemon at `/ui`.
-   One-time pairing code, HttpOnly session, CSRF on writes, still localhost only. Pages for overview,
-   providers, the approval queue, apps and caps, the audit log, and settings. Keys never reach the browser.
+4. **Local web dashboard.** Done in this tree. Open `http://127.0.0.1:8787/ui` after `spndr start`
+   and enter the code from `spndr pair`. Six pages, an HttpOnly session, and CSRF on writes. Provider
+   keys are not shown.
 5. **Release prep.** npm package metadata and a Homebrew formula draft. Nothing is published from CI.
    Threat model, and a GitHub Pages demo of the dashboard with mock data.
 
