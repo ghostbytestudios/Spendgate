@@ -77,7 +77,8 @@ After `pnpm build`, `pnpm spndr -- status` runs the same CLI.
 | OpenRouter | `http://127.0.0.1:8787/openrouter/v1` | `Bearer spndr_...`     |
 | Ollama     | `http://127.0.0.1:8787/ollama`        | `Bearer spndr_...`     |
 
-Ollama does not need a provider key. The other three do. Streaming responses (SSE) are passed through.
+Ollama does not need a provider key. The other three do. Streaming responses (SSE, and Ollama's
+native NDJSON) are passed through.
 For OpenAI and OpenRouter **chat completion** streams, Spndr adds `stream_options.include_usage` so the
 final event carries token counts. That field is not added to `/v1/responses`. See [docs/proxy.md](docs/proxy.md).
 

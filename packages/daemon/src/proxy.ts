@@ -6,6 +6,7 @@ import {
   estimateRequest,
   extractUsage,
   formatUsd,
+  isRecord,
   microsToUsd,
   priceTokens,
   PROVIDERS,
@@ -30,25 +31,46 @@ import { joinUpstream, type ProviderRoute } from './route.js';
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const STREAM_TIMEOUT_MS = 10 * 60 * 1000;
+/**
+ * Hop-by-hop response headers, plus content-encoding and content-length.
+ * Fetch has already decoded the body, so those two no longer describe the bytes.
+ * Anything named by Connection is dropped as well.
+ */
 const RESPONSE_DROP = new Set([
   'connection',
   'keep-alive',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
   'content-encoding',
   'content-length',
-  'upgrade',
-  'trailer',
 ]);
+/**
+ * Headers that must not reach the provider. Node's fetch rejects Keep-Alive,
+ * Upgrade, Expect, Transfer-Encoding, and a Content-Length that does not match
+ * the body we re-send, and turns that rejection into a 502. Connection names
+ * further hop-by-hop headers. Cookie, Origin, Referer, and Sec-Fetch-* stay on
+ * this machine. The client's Spndr token is replaced with the provider key.
+ */
 const REQUEST_DROP = new Set([
-  'host',
   'connection',
-  'content-length',
+  'keep-alive',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
+  'expect',
+  'host',
+  'content-length',
+  'cookie',
+  'origin',
+  'referer',
   'authorization',
   'x-api-key',
-  'proxy-authorization',
-  'proxy-authenticate',
 ]);
+/** Ollama streams NDJSON from these paths when `stream` is omitted. */
+const OLLAMA_NATIVE_STREAMS = new Set(['/api/chat', '/api/generate']);
 
 export interface ProxyContext {
   store: Store;
@@ -276,7 +298,8 @@ export async function proxyRequest(
 
   const controller = new AbortController();
   context.inflight.add(controller);
-  const timeoutMs = prepared.stream
+  const streaming = requestStreams(route, prepared.json, prepared.stream);
+  const timeoutMs = streaming
     ? (context.streamTimeoutMs ?? STREAM_TIMEOUT_MS)
     : (context.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -298,7 +321,7 @@ export async function proxyRequest(
       body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
       signal: controller.signal,
     });
-    const observed = await pipeUpstream(upstream, res, prepared.stream);
+    const observed = await pipeUpstream(upstream, res, streaming);
     const settled =
       endpoint === 'readonly'
         ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
@@ -391,8 +414,9 @@ function buildUpstreamHeaders(
   key: string | null,
 ): Headers {
   const headers = new Headers();
+  const listed = connectionTargets(req.headers.connection);
   for (const [name, value] of Object.entries(req.headers)) {
-    if (REQUEST_DROP.has(name.toLowerCase()) || value === undefined) continue;
+    if (value === undefined || dropRequestHeader(name, listed)) continue;
     if (Array.isArray(value)) {
       for (const item of value) headers.append(name, item);
     } else {
@@ -408,16 +432,65 @@ function buildUpstreamHeaders(
   return headers;
 }
 
+function dropRequestHeader(name: string, listed: Set<string>): boolean {
+  const lower = name.toLowerCase();
+  if (REQUEST_DROP.has(lower) || lower.startsWith('proxy-') || lower.startsWith('sec-fetch-')) {
+    return true;
+  }
+  return listed.has(lower);
+}
+
+function dropResponseHeader(name: string, listed: Set<string>): boolean {
+  const lower = name.toLowerCase();
+  if (RESPONSE_DROP.has(lower) || lower.startsWith('proxy-')) return true;
+  return listed.has(lower);
+}
+
+/** Header names listed by Connection. Those headers are hop-by-hop too. */
+function connectionTargets(value: string | string[] | null | undefined): Set<string> {
+  const targets = new Set<string>();
+  if (!value) return targets;
+  const parts = Array.isArray(value) ? value : [value];
+  for (const part of parts) {
+    for (const token of part.split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name) targets.add(name);
+    }
+  }
+  return targets;
+}
+
+/**
+ * Ollama's `/api/chat` and `/api/generate` stream NDJSON unless the client
+ * sets `stream` to false. Every other route streams only when the client asks.
+ */
+function requestStreams(route: ProviderRoute, json: unknown, markedStream: boolean): boolean {
+  if (markedStream) return true;
+  if (route.provider !== 'ollama' || !isRecord(json) || json.stream === false) return false;
+  const path = route.rest.replace(/\/+$/, '') || '/';
+  return OLLAMA_NATIVE_STREAMS.has(path);
+}
+
+function contentTypeStreams(contentType: string): boolean {
+  const type = contentType.toLowerCase();
+  return (
+    type.includes('text/event-stream') ||
+    type.includes('application/x-ndjson') ||
+    type.includes('application/ndjson')
+  );
+}
+
 async function pipeUpstream(
   upstream: Response,
   res: ServerResponse,
   clientAskedForStream: boolean,
 ): Promise<TokenUsage | null> {
   const contentType = upstream.headers.get('content-type') ?? '';
-  const stream = clientAskedForStream || contentType.includes('text/event-stream');
+  const stream = clientAskedForStream || contentTypeStreams(contentType);
   if (!res.headersSent) {
+    const listed = connectionTargets(upstream.headers.get('connection'));
     for (const [key, value] of upstream.headers) {
-      if (RESPONSE_DROP.has(key.toLowerCase())) continue;
+      if (dropResponseHeader(key, listed)) continue;
       res.setHeader(key, value);
     }
     res.writeHead(upstream.status);
