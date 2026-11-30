@@ -46,6 +46,16 @@ export function removeState(home: string): void {
   if (fs.existsSync(file)) fs.rmSync(file);
 }
 
+export function isSpndrProcess(pid: number): boolean {
+  if (!isProcessAlive(pid)) return false;
+  try {
+    const command = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    return command.includes('spndr');
+  } catch {
+    return false;
+  }
+}
+
 export function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -130,16 +140,16 @@ async function runForeground(home: string, port: number): Promise<DaemonState> {
 
 export async function stopDaemon(home: string): Promise<{ stopped: boolean; pid: number | null }> {
   const state = readState(home);
-  if (!state || !isProcessAlive(state.pid)) {
+  if (!state || !isSpndrProcess(state.pid)) {
     removeState(home);
     return { stopped: false, pid: null };
   }
   process.kill(state.pid, 'SIGTERM');
   const deadline = Date.now() + 5_000;
-  while (isProcessAlive(state.pid) && Date.now() < deadline) {
+  while (isSpndrProcess(state.pid) && Date.now() < deadline) {
     await delay(50);
   }
-  if (isProcessAlive(state.pid)) process.kill(state.pid, 'SIGKILL');
+  if (isSpndrProcess(state.pid)) process.kill(state.pid, 'SIGKILL');
   removeState(home);
   return { stopped: true, pid: state.pid };
 }

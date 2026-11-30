@@ -35,7 +35,10 @@ export function renderLaunchd(input: { node: string; entry: string; home: string
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
   <string>${xml(path.join(input.home, 'daemon.log'))}</string>
   <key>StandardErrorPath</key>

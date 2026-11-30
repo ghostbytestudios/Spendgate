@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { databaseFile, daemonLogFile } from '@spndr/core';
 import { adminAuth, postProxy, startFixture } from './test/harness.js';
 
 describe('approvals', () => {
@@ -52,7 +54,7 @@ describe('approvals', () => {
         {
           model: 'gpt-4o-mini',
           max_tokens: 20,
-          messages: [{ role: 'user', content: 'please hold' }],
+          messages: [{ role: 'user', content: 'SECRET_PROMPT_DO_NOT_LOG' }],
         },
       );
       const id = await waitForApproval(fixture.daemon.port, auth);
@@ -68,7 +70,13 @@ describe('approvals', () => {
       const response = await pending;
       expect(response.status).toBe(200);
       expect(fixture.mock.requests).toHaveLength(1);
-      expect(fixture.mock.requests[0]?.body).not.toContain('SECRET');
+      expect(fixture.mock.requests[0]?.body).toContain('SECRET_PROMPT_DO_NOT_LOG');
+      const disk =
+        fs.readFileSync(databaseFile(fixture.home)) +
+        (fs.existsSync(daemonLogFile(fixture.home))
+          ? fs.readFileSync(daemonLogFile(fixture.home), 'utf8')
+          : '');
+      expect(disk.includes('SECRET_PROMPT_DO_NOT_LOG')).toBe(false);
     } finally {
       await fixture.close();
     }

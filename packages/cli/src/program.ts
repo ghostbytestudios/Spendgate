@@ -18,7 +18,7 @@ import {
 import { apiLog, apiRequest, apiUsage } from './client.js';
 import { type Context, emit, ExitCode, fail, makeContext, type RunIo } from './context.js';
 import { daemonStatus, startDaemon, stopDaemon } from './daemon-control.js';
-import { createPairingCode } from '@spndr/daemon';
+import { createPairingCode, revokeSessions } from '@spndr/daemon';
 import { installService, uninstallServiceAt } from './service.js';
 import {
   formatLogRow,
@@ -580,6 +580,18 @@ Examples:
           `Pairing code (shown once): ${code}\nOpen http://127.0.0.1:${ensureConfig(context.home).port}/ui and enter it there.`,
           { ok: true, code },
         );
+      }),
+    );
+
+  program
+    .command('sessions')
+    .description('Manage dashboard browser sessions')
+    .command('revoke')
+    .description('Sign every paired browser out of this computer')
+    .action(
+      act(context, async () => {
+        revokeSessions(context.home);
+        emit(context, 'Revoked dashboard sessions on this computer.', { ok: true });
       }),
     );
 

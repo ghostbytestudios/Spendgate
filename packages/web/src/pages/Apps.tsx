@@ -37,11 +37,15 @@ export function AppsPage() {
     const data = new FormData(event.currentTarget);
     const daily = String(data.get('daily') ?? '');
     const monthly = String(data.get('monthly') ?? '');
+    const dailyUsd =
+      data.get('dailyNone') === 'on' ? null : daily === '' ? undefined : Number(daily);
+    const monthlyUsd =
+      data.get('monthlyNone') === 'on' ? null : monthly === '' ? undefined : Number(monthly);
     await api(`/api/v1/apps/${encodeURIComponent(name)}/caps`, {
       method: 'PUT',
       body: JSON.stringify({
-        ...(daily === '' ? {} : { dailyUsd: Number(daily) }),
-        ...(monthly === '' ? {} : { monthlyUsd: Number(monthly) }),
+        ...(dailyUsd === undefined ? {} : { dailyUsd }),
+        ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
       }),
     });
     setMessage(`Updated caps for ${name}.`);
@@ -89,6 +93,12 @@ export function AppsPage() {
                   defaultValue={app.monthlyUsd ?? ''}
                 />
               </div>
+              <label>
+                <input type="checkbox" name="dailyNone" /> No daily cap
+              </label>
+              <label>
+                <input type="checkbox" name="monthlyNone" /> No monthly cap
+              </label>
               <button type="submit" className="bg-[#1c1915] px-4 text-[#f4f0e6]">
                 Save caps
               </button>

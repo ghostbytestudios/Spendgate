@@ -7,7 +7,10 @@ describe('dashboard session', () => {
   it('pairs once with an HttpOnly cookie and requires CSRF on browser writes', async () => {
     const fixture = await startFixture();
     try {
-      const code = fs.readFileSync(path.join(fixture.home, 'pairing-code'), 'utf8').trim();
+      const stored = JSON.parse(
+        fs.readFileSync(path.join(fixture.home, 'pairing-code'), 'utf8'),
+      ) as { code: string };
+      const code = stored.code;
       const origin = `http://127.0.0.1:${fixture.daemon.port}`;
       const paired = await fetch(`${origin}/api/v1/session/pair`, {
         method: 'POST',
