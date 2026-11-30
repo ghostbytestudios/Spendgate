@@ -20,6 +20,6 @@ This tree does not do those steps.
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` builds the dashboard in demo mode (mock data, no daemon, no keys) and deploys it when that workflow runs on `main`. Turning Pages on, and choosing GitHub Actions as the source, is a repository setting only the owner can save. Until then the workflow file is the setup, not a live site.
+`.github/workflows/pages.yml` builds the dashboard in demo mode (mock data, no daemon, no keys) on `main`. It deploys that build only when GitHub Pages is already enabled and the source is GitHub Actions. If Pages is off, the workflow says so and skips the deploy instead of failing on a 404. Turning Pages on, and choosing GitHub Actions as the source, is a repository setting only the owner can save.
 
 The project site path this repo would use is `https://ghostbytestudios.github.io/Spendgate/`.

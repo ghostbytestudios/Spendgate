@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { api } from '../api';
+import { formatLocalTime } from '../time';
 
 interface Entry {
   id: string;
@@ -129,7 +130,15 @@ export function LogPage() {
           <tbody>
             {(log.data?.entries ?? []).map((row) => (
               <tr key={row.id} className="border-t border-[#d9d3c5]">
-                <td className="p-2">{row.createdAt}</td>
+                <td className="p-2">
+                  <time
+                    dateTime={row.createdAt}
+                    title={row.createdAt}
+                    className="whitespace-nowrap"
+                  >
+                    {formatLocalTime(row.createdAt)}
+                  </time>
+                </td>
                 <td className="p-2">{row.app}</td>
                 <td className="p-2">{row.provider}</td>
                 <td className="p-2">{row.model}</td>
