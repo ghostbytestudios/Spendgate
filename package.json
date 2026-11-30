@@ -29,6 +29,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:smoke && bash examples/quickstart.sh",
+    "screenshots": "pnpm --filter @spndr/scripts screenshots",
     "spndr": "node packages/cli/dist/main.js"
   },
   "devDependencies": {

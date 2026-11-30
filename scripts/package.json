@@ -6,6 +6,7 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "test": "pnpm --dir .. exec vitest run scripts"
+    "test": "pnpm --dir .. exec vitest run scripts",
+    "screenshots": "node screenshots.mjs"
   }
 }

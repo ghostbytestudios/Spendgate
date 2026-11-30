@@ -15,6 +15,24 @@ until it is renamed to Spndr. GitHub redirects the old URL, so these links keep 
 Phase 1 is the CLI and the local daemon. There is no Electron app, no tray icon, and no installer.
 The daemon serves a local dashboard at `/ui`.
 
+## Dashboard
+
+Open `http://127.0.0.1:8787/ui` after `spndr start` and enter the code from `spndr pair`. These pictures
+are the demo build: sample apps and sample spend. They do not show provider keys or app tokens.
+
+<img alt="Spndr overview with month and today spend, a daily chart, cap bars, and requests waiting for approval" src="docs/screenshots/overview.png" width="880">
+
+| Queue                                                                                                                                                                | Apps and caps                                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <img alt="Approval queue with two held requests and Allow and Deny" src="docs/screenshots/queue.png" width="420"><br>Held requests. Allow and Deny stay on the card. | <img alt="Apps and caps for the demo apps, including a cleared monthly cap" src="docs/screenshots/apps.png" width="420"><br>Daily and monthly caps. A switch clears a cap. |
+
+| Audit log                                                                                                                                                                  | Narrow window                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <img alt="Audit log of demo requests with time, tokens, cost, and status" src="docs/screenshots/log.png" width="420"><br>Tokens, cost, and status. Prompts are not stored. | <img alt="Overview on a narrow screen, with the sidebar closed behind Menu" src="docs/screenshots/overview-narrow.png" width="200"><br>On a narrow window the sidebar is a drawer. |
+
+`pnpm screenshots` retakes these from the demo server. Playwright is downloaded for that command only.
+CI does not install it.
+
 ## Privacy
 
 - The daemon binds to **127.0.0.1 only** and rejects any other `Host` header.
@@ -187,9 +205,8 @@ a hold that stops being refreshed stops counting after 15 minutes.
 | `packages/core`   | Types, pricing, caps, keystore, sqlite. Published as `@spndr/core`. |
 | `packages/daemon` | The HTTP proxy. `@spndr/daemon`.                                    |
 | `packages/cli`    | The `spndr` command. `@spndr/cli`.                                  |
+| `packages/web`    | The dashboard served at `/ui`. `@spndr/web`.                        |
 | `examples/`       | Mock provider, a tiny client, and the offline quickstart.           |
-
-A later `packages/web` can sit in the same pnpm workspace.
 
 ## CI
 
