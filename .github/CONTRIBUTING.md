@@ -20,6 +20,8 @@ pnpm test
 bash examples/quickstart.sh
 ```
 
+`pnpm test` runs the full Vitest suite. That is the command CI uses. `pnpm -r test` runs each workspace package's `test` script, including `@spndr/scripts` for `scripts/*.test.ts`, and covers the same files.
+
 Before you open a pull request:
 
 ```bash

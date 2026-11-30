@@ -19,8 +19,12 @@ export function extractUsage(payload: unknown): TokenUsage | null {
       return { inputTokens: input ?? 0, outputTokens: output ?? 0 };
     }
   }
-  if (isRecord(payload.message)) {
-    const nested = extractUsage(payload.message);
+  // Anthropic `message_start` nests usage under `message`. OpenAI Responses
+  // streams nest it under `response` on `response.completed`.
+  for (const key of ['message', 'response']) {
+    const nestedRecord = payload[key];
+    if (!isRecord(nestedRecord)) continue;
+    const nested = extractUsage(nestedRecord);
     if (nested) return nested;
   }
   const promptEval = firstNumber(payload.prompt_eval_count);

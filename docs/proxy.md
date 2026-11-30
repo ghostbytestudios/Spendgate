@@ -46,7 +46,9 @@ for in-flight work, then aborts what is left.
 
 OpenAI-compatible streams get `stream_options.include_usage: true` added when the client set
 `stream: true` and did not already ask for usage. Anthropic usage is read from `message_start` and
-`message_delta`. Ollama usage is read from `prompt_eval_count` and `eval_count`.
+`message_delta`. OpenAI Responses usage is read from `input_tokens` and `output_tokens`, including
+when a stream nests that object under `response` on `response.completed`. Ollama usage is read from
+`prompt_eval_count` and `eval_count`.
 
 The logged cost uses the price table. Actual token counts replace the estimate. A reservation that
 outlives the process (a crash mid-request) expires after 15 minutes and stops counting against the cap.
