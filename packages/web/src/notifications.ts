@@ -8,6 +8,7 @@ export async function enableApprovalNotifications(): Promise<NotificationPermiss
 
 export function useApprovalNotifications(): void {
   useEffect(() => {
+    if (import.meta.env.VITE_SPNDR_DEMO === 'true') return;
     const source = new EventSource('/api/v1/events');
     source.addEventListener('approval.requested', (event) => {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
