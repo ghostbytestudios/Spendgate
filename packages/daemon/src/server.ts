@@ -204,14 +204,13 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     close: async () => {
       if (closing) return;
       closing = true;
+      events.closeAll();
+      approvals.cancelAll();
+      for (const controller of inflight) controller.abort();
+      server.closeAllConnections();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
-      const deadline = Date.now() + 5_000;
-      while (inflight.size > 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-      for (const controller of inflight) controller.abort();
       store.close();
       logger.close();
     },

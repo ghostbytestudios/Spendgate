@@ -18,6 +18,7 @@ describe('dashboard session', () => {
       const setCookie = paired.headers.get('set-cookie') ?? '';
       expect(setCookie).toMatch(/HttpOnly/i);
       expect(setCookie).toMatch(/SameSite=Strict/i);
+      expect(setCookie).toMatch(/Path=\/api/i);
       expect(fs.existsSync(path.join(fixture.home, 'pairing-code'))).toBe(false);
       const token = /spndr_session=([^;]+)/.exec(setCookie)?.[1] ?? '';
       const session = await fetch(`${origin}/api/v1/session`, {

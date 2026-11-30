@@ -481,6 +481,9 @@ function streamEvents(context: ApiContext, req: IncomingMessage, res: ServerResp
     'x-accel-buffering': 'no',
   });
   res.write(`event: hello\ndata: ${JSON.stringify({ service: 'spndr', version: VERSION })}\n\n`);
+  const untrack = context.events.track(() => {
+    if (!res.writableEnded) res.end();
+  });
   const unsubscribe = context.events.subscribe((event) => {
     res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
   });
@@ -490,6 +493,7 @@ function streamEvents(context: ApiContext, req: IncomingMessage, res: ServerResp
   const stop = (): void => {
     clearInterval(ping);
     unsubscribe();
+    untrack();
   };
   req.on('close', stop);
   res.on('close', stop);

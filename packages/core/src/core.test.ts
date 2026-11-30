@@ -228,6 +228,26 @@ describe('store', () => {
     expect(mode).toBe(0o600);
     store.close();
   });
+
+  it('expires pending approvals when the database is opened again', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-store-'));
+    homes.push(home);
+    const first = openStore(home);
+    const created = first.createApp('cursor');
+    const approval = first.createApproval({
+      appId: created.app.id,
+      appName: 'cursor',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      estimateMicros: 1000,
+      timeoutMs: 60_000,
+    });
+    first.close();
+    const second = openStore(home);
+    expect(second.listApprovals('pending')).toEqual([]);
+    expect(second.listApprovals('expired').some((row) => row.id === approval.id)).toBe(true);
+    second.close();
+  });
 });
 
 describe('keystore', () => {

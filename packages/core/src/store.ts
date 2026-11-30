@@ -173,6 +173,10 @@ CREATE TABLE IF NOT EXISTS approvals (
 CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, created_at);
 `;
 
+const MIGRATION_V3 = `
+ALTER TABLE reservations ADD COLUMN expires_at TEXT;
+`;
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -292,16 +296,26 @@ export class Store {
     return Math.min(...remainders);
   }
 
-  tryReserve(input: { appId: string; estimateMicros: number; now?: Date }): CapDecision & {
+  tryReserve(input: {
+    appId: string;
+    estimateMicros: number;
+    now?: Date;
+    holdMs?: number;
+  }): CapDecision & {
     reservationId?: string;
   } {
     const now = input.now ?? new Date();
     let decision: CapDecision = { ok: true, estimateMicros: input.estimateMicros };
     let reservationId = '';
     this.transaction(() => {
+      const cutoff = new Date(now.getTime() - RESERVATION_TTL_MS).toISOString();
       this.db
-        .prepare('DELETE FROM reservations WHERE created_at < ?')
-        .run(new Date(now.getTime() - RESERVATION_TTL_MS).toISOString());
+        .prepare(
+          `DELETE FROM reservations
+           WHERE (expires_at IS NOT NULL AND expires_at < ?)
+              OR (expires_at IS NULL AND created_at < ?)`,
+        )
+        .run(now.toISOString(), cutoff);
       const caps = this.capsFor(input.appId);
       const dailySpent = caps.dailyMicros === null ? 0 : this.spent(input.appId, 'daily', now);
       const monthlySpent =
@@ -315,11 +329,14 @@ export class Store {
       });
       if (!decision.ok) return;
       reservationId = randomUUID();
+      const holdMs = input.holdMs ?? 30 * 60 * 1000;
+      const expiresAt = new Date(now.getTime() + holdMs).toISOString();
       this.db
         .prepare(
-          'INSERT INTO reservations (id, app_id, estimate_micros, created_at) VALUES (?, ?, ?, ?)',
+          `INSERT INTO reservations (id, app_id, estimate_micros, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(reservationId, input.appId, input.estimateMicros, now.toISOString());
+        .run(reservationId, input.appId, input.estimateMicros, now.toISOString(), expiresAt);
     });
     if (!decision.ok) return decision;
     return { ...decision, reservationId };
@@ -463,6 +480,14 @@ export class Store {
       .run(now.toISOString(), now.toISOString());
   }
 
+  /** In-memory holds are gone after a restart, so leftover pending rows cannot be allowed. */
+  expireAllPending(now = new Date()): void {
+    this.db
+      .prepare(`UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`)
+      .run(now.toISOString());
+    this.db.prepare('DELETE FROM reservations').run();
+  }
+
   listUsage(filter: UsageFilter): UsageRow[] {
     const { sql, params } = usageWhere(filter);
     const order = filter.order === 'asc' ? 'ASC' : 'DESC';
@@ -546,12 +571,13 @@ export class Store {
   private migrate(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     const current = this.schemaVersion();
-    if (current > 2) {
+    if (current > 3) {
       throw new SpndrError('This Spndr database was written by a newer version.', 'schema');
     }
     if (current < 1) this.applyMigration(MIGRATION_V1, 1);
     if (this.schemaVersion() < 2) this.applyMigration(MIGRATION_V2, 2);
-    this.expireApprovals(new Date());
+    if (this.schemaVersion() < 3) this.applyMigration(MIGRATION_V3, 3);
+    this.expireAllPending(new Date());
   }
 
   private applyMigration(sql: string, version: number): void {
@@ -625,9 +651,9 @@ export class Store {
       .prepare(
         `SELECT COALESCE(SUM(estimate_micros), 0) AS total
          FROM reservations
-         WHERE app_id = ? AND created_at >= ?`,
+         WHERE app_id = ? AND (created_at >= ? OR (expires_at IS NOT NULL AND expires_at >= ?))`,
       )
-      .get(appId, start);
+      .get(appId, start, now.toISOString());
     return integer(asRecord(usage).total, 'spent') + integer(asRecord(reserved).total, 'reserved');
   }
 

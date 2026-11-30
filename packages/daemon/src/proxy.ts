@@ -28,8 +28,8 @@ import type { EventHub } from './events.js';
 import type { Logger } from './logger.js';
 import { isPriceablePath, joinUpstream, type ProviderRoute } from './route.js';
 
-const REQUEST_TIMEOUT_MS = 120_000;
-const STREAM_TIMEOUT_MS = 10 * 60 * 1000;
+const IDLE_TIMEOUT_MS = 120_000;
+const HARD_TIMEOUT_MS = 10 * 60 * 1000;
 const RESPONSE_DROP = new Set([
   'connection',
   'keep-alive',
@@ -42,12 +42,22 @@ const RESPONSE_DROP = new Set([
 const REQUEST_DROP = new Set([
   'host',
   'connection',
+  'keep-alive',
   'content-length',
   'transfer-encoding',
+  'te',
+  'trailers',
+  'trailer',
+  'upgrade',
+  'expect',
   'authorization',
   'x-api-key',
   'proxy-authorization',
   'proxy-authenticate',
+  'cookie',
+  'origin',
+  'referer',
+  'referrer',
 ]);
 
 export interface ProxyContext {
@@ -164,10 +174,18 @@ export async function proxyRequest(
     }
   }
 
+  const rule = context.store.getApprovalRule(app.id);
+  const holdMs =
+    rule && estimate.costMicros > rule.aboveMicros
+      ? rule.timeoutMs + 15 * 60 * 1000
+      : prepared.stream || ollamaStreamsByDefault(route.provider, prepared.json)
+        ? 15 * 60 * 1000
+        : 30 * 60 * 1000;
   const reservation = context.store.tryReserve({
     appId: app.id,
     estimateMicros: estimate.costMicros,
     now: context.now(),
+    holdMs,
   });
   if (!reservation.ok) {
     context.store.insertUsage(
@@ -193,7 +211,12 @@ export async function proxyRequest(
     return;
   }
 
-  const rule = context.store.getApprovalRule(app.id);
+  let clientLeft = false;
+  const noteClientLeft = (): void => {
+    clientLeft = true;
+  };
+  res.on('close', noteClientLeft);
+
   if (rule && estimate.costMicros > rule.aboveMicros) {
     const approval = context.store.createApproval({
       appId: app.id,
@@ -214,7 +237,12 @@ export async function proxyRequest(
       estimateMicros: estimate.costMicros,
       expiresAt: approval.expiresAt,
     });
-    const decision = await context.approvals.hold(approval.id, rule.timeoutMs);
+    if (clientLeft) {
+      context.approvals.decide(approval.id, 'denied');
+    }
+    const decision = clientLeft
+      ? 'denied'
+      : await context.approvals.hold(approval.id, rule.timeoutMs);
     const status =
       decision === 'allowed' ? 'allowed' : decision === 'denied' ? 'denied' : 'expired';
     context.store.resolveApproval(approval.id, status);
@@ -252,12 +280,21 @@ export async function proxyRequest(
 
   const controller = new AbortController();
   context.inflight.add(controller);
-  const timeoutMs = prepared.stream
-    ? (context.streamTimeoutMs ?? STREAM_TIMEOUT_MS)
-    : (context.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const streaming = prepared.stream || ollamaStreamsByDefault(route.provider, prepared.json);
+  const abortReason: { value: 'client' | 'timeout' } = { value: 'timeout' };
+  const idleMs = context.requestTimeoutMs ?? IDLE_TIMEOUT_MS;
+  const hardMs = context.streamTimeoutMs ?? HARD_TIMEOUT_MS;
+  let idleTimer = setTimeout(() => controller.abort(), streaming ? idleMs : idleMs);
+  const hardTimer = setTimeout(() => controller.abort(), hardMs);
+  const bumpIdle = (): void => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), idleMs);
+  };
   const onClose = (): void => {
-    if (!res.writableEnded) controller.abort();
+    if (res.writableEnded) return;
+    abortReason.value = 'client';
+    clientLeft = true;
+    controller.abort();
   };
   res.on('close', onClose);
 
@@ -274,7 +311,7 @@ export async function proxyRequest(
       body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
       signal: controller.signal,
     });
-    const observed = await pipeUpstream(upstream, res, prepared.stream);
+    const observed = await pipeUpstream(upstream, res, streaming, bumpIdle);
     const settled = settleCost(
       context.pricing,
       route.provider,
@@ -310,11 +347,14 @@ export async function proxyRequest(
     });
   } catch (error) {
     const aborted = controller.signal.aborted;
-    const message = aborted
-      ? `The ${info.label} request timed out.`
-      : error instanceof Error
-        ? error.message
-        : 'The upstream request failed.';
+    const clientAbort = abortReason.value === 'client';
+    const message = clientAbort
+      ? `The client closed the ${info.label} request.`
+      : aborted
+        ? `The ${info.label} request timed out.`
+        : error instanceof Error
+          ? error.message
+          : 'The upstream request failed.';
     const reservationId = reservation.reservationId;
     const charged = costAfterFailure(estimate, null, null);
     if (reservationId) {
@@ -323,7 +363,7 @@ export async function proxyRequest(
           reservationId,
           ...usageFrom(app, route.provider, estimate, requestId, {
             status: 'error',
-            httpStatus: aborted ? 504 : 502,
+            httpStatus: clientAbort ? 499 : aborted ? 504 : 502,
             costMicros: charged.costMicros,
             costSource: charged.costSource,
             inputTokens: charged.inputTokens,
@@ -340,16 +380,19 @@ export async function proxyRequest(
     if (!res.headersSent) {
       sendJson(
         res,
-        aborted ? 504 : 502,
-        errorBody(aborted ? 'upstream_timeout' : 'upstream_unreachable', redact(message), {
-          provider: route.provider,
-        }),
+        clientAbort ? 499 : aborted ? 504 : 502,
+        errorBody(
+          clientAbort ? 'client_closed' : aborted ? 'upstream_timeout' : 'upstream_unreachable',
+          redact(message),
+          { provider: route.provider },
+        ),
       );
     } else if (!res.writableEnded) {
       res.end();
     }
   } finally {
-    clearTimeout(timer);
+    clearTimeout(idleTimer);
+    clearTimeout(hardTimer);
     res.off('close', onClose);
     context.inflight.delete(controller);
   }
@@ -372,7 +415,15 @@ function buildUpstreamHeaders(
 ): Headers {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
-    if (REQUEST_DROP.has(name.toLowerCase()) || value === undefined) continue;
+    const lower = name.toLowerCase();
+    if (
+      REQUEST_DROP.has(lower) ||
+      lower.startsWith('proxy-') ||
+      lower.startsWith('sec-fetch-') ||
+      value === undefined
+    ) {
+      continue;
+    }
     if (Array.isArray(value)) {
       for (const item of value) headers.append(name, item);
     } else {
@@ -388,10 +439,15 @@ function buildUpstreamHeaders(
   return headers;
 }
 
+function ollamaStreamsByDefault(provider: ProviderId, json: unknown): boolean {
+  return provider === 'ollama' && (!isRecord(json) || json.stream !== false);
+}
+
 async function pipeUpstream(
   upstream: Response,
   res: ServerResponse,
   clientAskedForStream: boolean,
+  onBytes: () => void,
 ): Promise<TokenUsage | null> {
   const contentType = upstream.headers.get('content-type') ?? '';
   const stream = clientAskedForStream || contentType.includes('text/event-stream');
@@ -427,6 +483,7 @@ async function pipeUpstream(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
+      onBytes();
       accumulator.push(decoder.decode(value, { stream: true }));
       if (!res.write(Buffer.from(value))) await waitForDrain(res);
     }

@@ -116,7 +116,7 @@ function writeSessions(home: string, sessions: StoredSession[]): void {
 function writeCookie(res: ServerResponse, token: string): void {
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
+    `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=2592000`,
   );
 }
 

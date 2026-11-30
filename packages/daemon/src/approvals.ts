@@ -18,6 +18,10 @@ export class ApprovalQueue {
     });
   }
 
+  cancelAll(): void {
+    for (const waiter of this.waiting.values()) waiter('denied');
+  }
+
   decide(id: string, decision: 'allowed' | 'denied'): boolean {
     const waiter = this.waiting.get(id);
     if (!waiter) return false;
