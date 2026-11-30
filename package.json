@@ -1,7 +1,7 @@
 {
   "name": "spndr",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Local-first API key and spend-cap proxy for AI providers.",
   "license": "GPL-3.0-or-later",
   "type": "module",

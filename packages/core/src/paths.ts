@@ -4,7 +4,7 @@ import path from 'node:path';
 import { SpndrError } from './errors.js';
 
 export const APP_NAME = 'Spndr';
-export const VERSION = '0.1.0';
+export const VERSION = '1.0.0';
 export const CONFIG_DIR_NAME = '.spndr';
 /** OS keychain service. Entries are named by provider id. */
 export const KEYCHAIN_SERVICE = 'spndr';
