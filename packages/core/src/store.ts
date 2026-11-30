@@ -278,6 +278,20 @@ export class Store {
    * Hold the estimate against the cap. The check and the insert are one
    * transaction so two requests cannot both pass a cap they would share.
    */
+  /** Remaining micros under the tightest cap, or null when the app has no cap. */
+  headroomMicros(appId: string, now = new Date()): number | null {
+    const caps = this.capsFor(appId);
+    const remainders: number[] = [];
+    if (caps.dailyMicros !== null) {
+      remainders.push(Math.max(0, caps.dailyMicros - this.spent(appId, 'daily', now)));
+    }
+    if (caps.monthlyMicros !== null) {
+      remainders.push(Math.max(0, caps.monthlyMicros - this.spent(appId, 'monthly', now)));
+    }
+    if (remainders.length === 0) return null;
+    return Math.min(...remainders);
+  }
+
   tryReserve(input: { appId: string; estimateMicros: number; now?: Date }): CapDecision & {
     reservationId?: string;
   } {

@@ -1,6 +1,6 @@
 # Local API
 
-The daemon serves a versioned control API on `127.0.0.1` only. The `spndr` CLI uses it for keys, apps, caps, the log, and usage. Start the daemon first (`spndr start`). Management routes do not require an app token. They are reachable only from this machine, and a non-loopback `Host` header is rejected.
+The daemon serves a versioned control API on `127.0.0.1` only. The `spndr` CLI uses it for keys, apps, caps, the log, and usage. Start the daemon first (`spndr start`). Every route except `POST /api/v1/session/pair` needs the admin token from `~/.spndr/admin-token` (`Authorization: Bearer`) or a paired browser session. App `spndr_` tokens do not authorize this API. A non-loopback `Host` header is rejected.
 
 `GET /api/v1/events` is a server-sent event stream. Each event is metadata: an app was added, a cap changed, a key was stored or removed, a request was proxied, or a cap rejected one. Events do not include prompts, completions, or key material.
 
@@ -26,7 +26,7 @@ The daemon serves a versioned control API on `127.0.0.1` only. The `spndr` CLI u
 
 A request whose estimate is above the app's threshold waits in memory. The body is not written to sqlite. `spndr approve --watch` prints new holds. `spndr approve <id> allow` or `deny` resolves one. If nobody answers before the timeout, Spndr denies the request.
 
-Prices are the versioned file shipped with Spndr, or `~/.spndr/pricing.json` when that file exists. A completed request is settled from the provider's usage block. The estimate is only a hold so the cap can be checked before the call.
+Prices are the versioned file shipped with Spndr, or `~/.spndr/pricing.json` when that file exists. Unknown models use $150 / $600 per million tokens. A completed request is settled from the provider's usage block, including OpenRouter `usage.cost`. A call that ends without usage is charged the reservation. When an app has a cap, Spndr limits output tokens to the remaining headroom.
 
 ## Login service
 

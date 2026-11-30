@@ -1,5 +1,6 @@
+import { microsToUsd } from './money.js';
 import { DEFAULT_OUTPUT_TOKEN_ESTIMATE } from './paths.js';
-import { priceTokens, type PricingTable } from './pricing.js';
+import { priceTokens, type PricingTable, type TokenRate } from './pricing.js';
 import { type ProviderId } from './providers.js';
 import { isRecord } from './record.js';
 
@@ -30,6 +31,71 @@ export function estimateRequest(
     inputTokens,
     outputTokens,
     costMicros: priceTokens(pricing, provider, model, inputTokens, outputTokens),
+  };
+}
+
+/**
+ * When an app has a cap, shrink the reserved output so one call cannot
+ * overrun the remaining headroom. The caller should also inject that limit.
+ */
+export function fitEstimateToHeadroom(
+  estimate: UsageEstimate,
+  pricing: PricingTable,
+  provider: ProviderId,
+  headroomMicros: number | null,
+): UsageEstimate {
+  if (headroomMicros === null || estimate.costMicros <= headroomMicros) return estimate;
+  const rate = pricing.rateFor(provider, estimate.model);
+  const inputCost = priceTokens(pricing, provider, estimate.model, estimate.inputTokens, 0);
+  if (inputCost >= headroomMicros) {
+    return { ...estimate, outputTokens: 0, costMicros: inputCost };
+  }
+  const outputTokens = Math.min(
+    estimate.outputTokens,
+    affordableOutputTokens(headroomMicros - inputCost, rate),
+  );
+  return {
+    ...estimate,
+    outputTokens,
+    costMicros: priceTokens(pricing, provider, estimate.model, estimate.inputTokens, outputTokens),
+  };
+}
+
+function affordableOutputTokens(remainingMicros: number, rate: TokenRate): number {
+  if (rate.outputPerMillion <= 0) return Number.MAX_SAFE_INTEGER;
+  const remainingUsd = microsToUsd(remainingMicros);
+  return Math.max(0, Math.floor((remainingUsd * 1_000_000) / rate.outputPerMillion));
+}
+
+/** Charge at least the reservation when a call ends without usage. */
+export function costAfterFailure(
+  estimate: UsageEstimate,
+  observed: { inputTokens: number; outputTokens: number; providerCostUsd?: number } | null,
+  pricedMicros: number | null,
+): {
+  inputTokens: number;
+  outputTokens: number;
+  costMicros: number;
+  costSource: 'usage' | 'estimate';
+} {
+  const sawUsage =
+    observed !== null &&
+    (observed.inputTokens > 0 ||
+      observed.outputTokens > 0 ||
+      (observed.providerCostUsd !== undefined && observed.providerCostUsd > 0));
+  if (sawUsage && pricedMicros !== null && pricedMicros > 0) {
+    return {
+      inputTokens: observed.inputTokens,
+      outputTokens: observed.outputTokens,
+      costMicros: pricedMicros,
+      costSource: 'usage',
+    };
+  }
+  return {
+    inputTokens: estimate.inputTokens,
+    outputTokens: estimate.outputTokens,
+    costMicros: Math.max(estimate.costMicros, 1),
+    costSource: 'estimate',
   };
 }
 

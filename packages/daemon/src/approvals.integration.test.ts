@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { postProxy, startFixture } from './test/harness.js';
+import { adminAuth, postProxy, startFixture } from './test/harness.js';
 
 describe('approvals', () => {
   it('holds a request above the threshold and denies it when nobody answers', async () => {
@@ -9,7 +9,7 @@ describe('approvals', () => {
         `http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`,
         {
           method: 'PUT',
-          headers: { 'content-type': 'application/json' },
+          headers: { ...adminAuth(fixture.home), 'content-type': 'application/json' },
           body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 1 }),
         },
       );
@@ -38,9 +38,10 @@ describe('approvals', () => {
   it('forwards the request after it is allowed', async () => {
     const fixture = await startFixture({ dailyUsd: 20 });
     try {
+      const auth = adminAuth(fixture.home);
       await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/apps/demo/approval`, {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
+        headers: { ...auth, 'content-type': 'application/json' },
         body: JSON.stringify({ aboveUsd: 0, timeoutSeconds: 30 }),
       });
       const pending = postProxy(
@@ -54,12 +55,12 @@ describe('approvals', () => {
           messages: [{ role: 'user', content: 'please hold' }],
         },
       );
-      const id = await waitForApproval(fixture.daemon.port);
+      const id = await waitForApproval(fixture.daemon.port, auth);
       const decision = await fetch(
         `http://127.0.0.1:${fixture.daemon.port}/api/v1/approvals/${id}`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { ...auth, 'content-type': 'application/json' },
           body: JSON.stringify({ decision: 'allow' }),
         },
       );
@@ -74,10 +75,12 @@ describe('approvals', () => {
   });
 });
 
-async function waitForApproval(port: number): Promise<string> {
+async function waitForApproval(port: number, auth: { authorization: string }): Promise<string> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`);
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/approvals?status=pending`, {
+      headers: auth,
+    });
     const body = (await response.json()) as { approvals: Array<{ id: string }> };
     const id = body.approvals[0]?.id;
     if (id) return id;

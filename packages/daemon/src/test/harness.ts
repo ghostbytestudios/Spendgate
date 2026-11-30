@@ -42,6 +42,11 @@ export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: n
   };
 }
 
+export function adminAuth(home: string): { authorization: string } {
+  const token = fs.readFileSync(path.join(home, 'admin-token'), 'utf8').trim();
+  return { authorization: `Bearer ${token}` };
+}
+
 export function postProxy(
   port: number,
   token: string,

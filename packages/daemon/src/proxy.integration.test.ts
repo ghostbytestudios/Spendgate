@@ -28,6 +28,7 @@ describe('routing', () => {
       'openai',
       Buffer.from(JSON.stringify({ model: 'gpt-4o-mini', stream: true })),
       'application/json',
+      '/v1/chat/completions',
     );
     expect(JSON.parse(prepared.raw.toString('utf8'))).toMatchObject({
       stream_options: { include_usage: true },

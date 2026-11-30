@@ -61,3 +61,7 @@ export function keystoreFile(home: string): string {
 export function pricingOverrideFile(home: string): string {
   return path.join(home, 'pricing.json');
 }
+
+export function adminTokenFile(home: string): string {
+  return path.join(home, 'admin-token');
+}

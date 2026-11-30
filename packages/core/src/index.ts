@@ -1,7 +1,14 @@
+export { ensureAdminToken, readAdminToken, secretsEqual } from './admin.js';
 export { decideCap, type CapCheck, type CapDecision } from './caps.js';
 export { ensureConfig, readConfig, writeConfig, ConfigSchema, type SpndrConfig } from './config.js';
 export { toCsv } from './csv.js';
-export { estimateRequest, estimateTokens, type UsageEstimate } from './estimate.js';
+export {
+  costAfterFailure,
+  estimateRequest,
+  estimateTokens,
+  fitEstimateToHeadroom,
+  type UsageEstimate,
+} from './estimate.js';
 export { SpndrError } from './errors.js';
 export {
   createKeyStore,
@@ -16,6 +23,7 @@ export {
   APP_NAME,
   assertNodeVersion,
   CONFIG_DIR_NAME,
+  adminTokenFile,
   configFile,
   daemonLogFile,
   daemonStateFile,
@@ -37,7 +45,9 @@ export {
   bundledPricingPath,
   loadPricing,
   parsePricing,
+  priceObserved,
   priceTokens,
+  UNKNOWN_MODEL_RATE,
   type PricingTable,
   type TokenRate,
 } from './pricing.js';

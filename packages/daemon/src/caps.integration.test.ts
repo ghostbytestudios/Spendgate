@@ -11,9 +11,9 @@ describe('spend caps', () => {
         'openai',
         '/v1/chat/completions',
         {
-          model: 'gpt-4o',
+          model: 'o1-pro',
           max_tokens: 100_000,
-          messages: [{ role: 'user', content: 'SECRET_PROMPT_DO_NOT_LOG' }],
+          messages: [{ role: 'user', content: 'x'.repeat(20_000) }],
         },
       );
       expect(response.status).toBe(402);
@@ -60,9 +60,9 @@ describe('spend caps', () => {
         'openai',
         '/v1/chat/completions',
         {
-          model: 'gpt-4o',
-          max_tokens: 60_000,
-          messages: [{ role: 'user', content: 'one' }],
+          model: 'o1-pro',
+          max_tokens: 10,
+          messages: [{ role: 'user', content: 'x'.repeat(16_000) }],
         },
       );
       await waitFor(() => fixture.mock.requests.length === 1);
@@ -72,9 +72,9 @@ describe('spend caps', () => {
         'openai',
         '/v1/chat/completions',
         {
-          model: 'gpt-4o',
-          max_tokens: 60_000,
-          messages: [{ role: 'user', content: 'two' }],
+          model: 'o1-pro',
+          max_tokens: 10,
+          messages: [{ role: 'user', content: 'y'.repeat(16_000) }],
         },
       );
       expect(second.status).toBe(402);

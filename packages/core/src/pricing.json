@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "updated": "2026-11-30",
   "models": [
     { "provider": "openai", "id": "gpt-4o", "inputPerMillion": 2.5, "outputPerMillion": 10 },
@@ -12,6 +12,14 @@
     { "provider": "openai", "id": "o3", "inputPerMillion": 2, "outputPerMillion": 8 },
     { "provider": "openai", "id": "o3-mini", "inputPerMillion": 1.1, "outputPerMillion": 4.4 },
     { "provider": "openai", "id": "o4-mini", "inputPerMillion": 1.1, "outputPerMillion": 4.4 },
+    { "provider": "openai", "id": "o1-pro", "inputPerMillion": 150, "outputPerMillion": 600 },
+    { "provider": "openai", "id": "o3-pro", "inputPerMillion": 20, "outputPerMillion": 80 },
+    {
+      "provider": "openai",
+      "id": "gpt-4.5-preview",
+      "inputPerMillion": 75,
+      "outputPerMillion": 150
+    },
     {
       "provider": "anthropic",
       "id": "claude-3-5-sonnet-latest",
@@ -65,6 +73,12 @@
       "id": "anthropic/claude-3.5-sonnet",
       "inputPerMillion": 3,
       "outputPerMillion": 15
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/o1-pro",
+      "inputPerMillion": 150,
+      "outputPerMillion": 600
     },
     { "provider": "ollama", "id": "llama3.1", "inputPerMillion": 0, "outputPerMillion": 0 }
   ],

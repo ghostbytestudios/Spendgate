@@ -2,6 +2,7 @@ import http from 'node:http';
 import {
   assertNodeVersion,
   createKeyStore,
+  ensureAdminToken,
   DEFAULT_HOST,
   ensureConfig,
   ensureHome,
@@ -54,6 +55,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
   }
   const home = options.home;
   ensureHome(home);
+  ensureAdminToken(home);
   const config = ensureConfig(home);
   const port = options.port ?? config.port;
   const store = openStore(home);

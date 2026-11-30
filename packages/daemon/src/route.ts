@@ -17,6 +17,22 @@ export function matchProvider(pathname: string): ProviderRoute | null {
   return null;
 }
 
+const OPENAI_PATHS = ['/v1/chat/completions', '/v1/responses', '/v1/embeddings'];
+const ANTHROPIC_PATHS = ['/v1/messages'];
+const OLLAMA_PATHS = ['/api/chat', '/api/generate', '/api/embeddings', '/api/embed'];
+
+/** Paths whose usage Spndr can price. Other provider paths are refused. */
+export function isPriceablePath(provider: ProviderId, rest: string): boolean {
+  const path = (rest.split('?')[0] ?? rest).replace(/\/+$/, '') || '/';
+  const allowed =
+    provider === 'ollama'
+      ? OLLAMA_PATHS
+      : provider === 'anthropic'
+        ? ANTHROPIC_PATHS
+        : OPENAI_PATHS;
+  return allowed.some((item) => path === item);
+}
+
 export function joinUpstream(base: string, restPath: string, originalUrl: string): string {
   const queryAt = originalUrl.indexOf('?');
   const search = queryAt >= 0 ? originalUrl.slice(queryAt) : '';

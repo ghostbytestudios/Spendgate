@@ -14,6 +14,7 @@ export function prepareBody(
   provider: ProviderId,
   raw: Buffer,
   contentType: string | undefined,
+  restPath = '',
 ): PreparedBody {
   if (raw.length === 0) return { raw, json: null, stream: false };
   const looksJson = (contentType ?? '').includes('json') || raw[0] === 0x7b || raw[0] === 0x5b;
@@ -26,7 +27,8 @@ export function prepareBody(
   }
   if (!isRecord(json)) return { raw, json, stream: false };
   const stream = json.stream === true;
-  if (stream && (provider === 'openai' || provider === 'openrouter')) {
+  const chatCompletions = restPath.split('?')[0]?.includes('/chat/completions') === true;
+  if (stream && chatCompletions && (provider === 'openai' || provider === 'openrouter')) {
     const existing = isRecord(json.stream_options) ? { ...json.stream_options } : {};
     if (existing.include_usage !== true) {
       existing.include_usage = true;

@@ -4,6 +4,12 @@ import { firstNumber, isRecord } from './record.js';
 export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
+  /** Anthropic cache writes, billed at 1.25x the input rate. */
+  cacheCreationTokens?: number;
+  /** Anthropic cache reads, billed at 0.1x the input rate. */
+  cacheReadTokens?: number;
+  /** Provider-reported dollar cost, such as OpenRouter usage.cost. */
+  providerCostUsd?: number;
 }
 
 /**
@@ -12,11 +18,30 @@ export interface TokenUsage {
  */
 export function extractUsage(payload: unknown): TokenUsage | null {
   if (!isRecord(payload)) return null;
+  if (isRecord(payload.response)) {
+    const nested = extractUsage(payload.response);
+    if (nested) return nested;
+  }
   if (isRecord(payload.usage)) {
     const input = firstNumber(payload.usage.prompt_tokens, payload.usage.input_tokens);
     const output = firstNumber(payload.usage.completion_tokens, payload.usage.output_tokens);
-    if (input !== null || output !== null) {
-      return { inputTokens: input ?? 0, outputTokens: output ?? 0 };
+    const cacheCreation = firstNumber(payload.usage.cache_creation_input_tokens) ?? undefined;
+    const cacheRead = firstNumber(payload.usage.cache_read_input_tokens) ?? undefined;
+    const providerCostUsd = firstNumber(payload.usage.cost) ?? undefined;
+    if (
+      input !== null ||
+      output !== null ||
+      cacheCreation ||
+      cacheRead ||
+      providerCostUsd !== undefined
+    ) {
+      return {
+        inputTokens: input ?? 0,
+        outputTokens: output ?? 0,
+        ...(cacheCreation ? { cacheCreationTokens: cacheCreation } : {}),
+        ...(cacheRead ? { cacheReadTokens: cacheRead } : {}),
+        ...(providerCostUsd !== undefined ? { providerCostUsd } : {}),
+      };
     }
   }
   if (isRecord(payload.message)) {

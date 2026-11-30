@@ -2,10 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
   assertProvider,
+  isAppToken,
   microsToUsd,
   PROVIDERS,
   proxyBaseUrls,
+  readAdminToken,
   redact,
+  secretsEqual,
   SpndrError,
   VERSION,
   type KeyStore,
@@ -16,7 +19,7 @@ import {
 } from '@spndr/core';
 import type { ApprovalQueue } from './approvals.js';
 import { type EventHub } from './events.js';
-import { errorBody, readBody, sendJson } from './http.js';
+import { errorBody, headerValue, readBody, sendJson } from './http.js';
 import { createPairingCode, csrfMatches, isBrowserRequest, pair, readSession } from './session.js';
 
 const CapBodySchema = z
@@ -68,21 +71,7 @@ export async function handleApi(
       sendJson(res, 200, { ok: true, csrfToken: session.csrf });
       return true;
     }
-    if (isBrowserRequest(req)) {
-      const session = readSession(context.home, req);
-      if (!session) {
-        sendJson(res, 401, errorBody('unpaired', 'Pair this browser before using the dashboard.'));
-        return true;
-      }
-      if (
-        method !== 'GET' &&
-        method !== 'HEAD' &&
-        !csrfMatches(session, req.headers['x-csrf-token'])
-      ) {
-        sendJson(res, 403, errorBody('csrf', 'Missing or wrong CSRF token.'));
-        return true;
-      }
-    }
+    if (rejectUnauthenticated(context.home, req, res, method)) return true;
     if (method === 'GET' && path === '/session') {
       const session = readSession(context.home, req);
       if (!session) {
@@ -290,6 +279,48 @@ export async function handleApi(
     throw error;
   }
   return true;
+}
+
+function rejectUnauthenticated(
+  home: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+): boolean {
+  const bearer = bearerToken(req);
+  if (bearer && isAppToken(bearer)) {
+    sendJson(res, 401, errorBody('unauthorized', 'App tokens cannot call the control API.'));
+    return true;
+  }
+  const admin = readAdminToken(home);
+  if (bearer && admin && secretsEqual(admin, bearer)) return false;
+  const session = readSession(home, req);
+  if (session) {
+    if (
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      !csrfMatches(session, req.headers['x-csrf-token'])
+    ) {
+      sendJson(res, 403, errorBody('csrf', 'Missing or wrong CSRF token.'));
+      return true;
+    }
+    return false;
+  }
+  sendJson(
+    res,
+    401,
+    errorBody(
+      'unauthorized',
+      'This control API call needs the local admin token or a paired browser session.',
+    ),
+  );
+  return true;
+}
+
+function bearerToken(req: IncomingMessage): string | null {
+  const authorization = headerValue(req.headers.authorization);
+  if (!authorization || !/^bearer\s+/i.test(authorization)) return null;
+  return authorization.replace(/^bearer\s+/i, '').trim();
 }
 
 function approvalJson(row: {

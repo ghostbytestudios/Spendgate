@@ -2,11 +2,14 @@ import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import {
+  costAfterFailure,
   estimateRequest,
   extractUsage,
+  fitEstimateToHeadroom,
   formatUsd,
+  isRecord,
   microsToUsd,
-  priceTokens,
+  priceObserved,
   PROVIDERS,
   redact,
   UsageAccumulator,
@@ -18,12 +21,12 @@ import {
   type TokenUsage,
   type UsageEstimate,
 } from '@spndr/core';
-import { prepareBody } from './body.js';
+import { prepareBody, type PreparedBody } from './body.js';
 import { errorBody, hasRequestBody, headerValue, readBody, sendJson } from './http.js';
 import type { ApprovalQueue } from './approvals.js';
 import type { EventHub } from './events.js';
 import type { Logger } from './logger.js';
-import { joinUpstream, type ProviderRoute } from './route.js';
+import { isPriceablePath, joinUpstream, type ProviderRoute } from './route.js';
 
 const REQUEST_TIMEOUT_MS = 120_000;
 const STREAM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -108,13 +111,32 @@ export async function proxyRequest(
     return;
   }
 
-  const prepared = prepareBody(route.provider, raw, headerValue(req.headers['content-type']));
-  const estimate = estimateRequest(
+  if (!isPriceablePath(route.provider, route.rest)) {
+    sendJson(
+      res,
+      403,
+      errorBody(
+        'path_not_priced',
+        `Spndr does not price ${route.rest}. Allowed paths are chat completions, responses, messages, embeddings, and Ollama chat, generate, and embeddings.`,
+      ),
+    );
+    return;
+  }
+
+  let prepared = prepareBody(
     route.provider,
-    prepared.json,
-    prepared.raw.length,
-    context.pricing,
+    raw,
+    headerValue(req.headers['content-type']),
+    route.rest,
   );
+  const headroom = context.store.headroomMicros(app.id, context.now());
+  const estimate = fitEstimateToHeadroom(
+    estimateRequest(route.provider, prepared.json, prepared.raw.length, context.pricing),
+    context.pricing,
+    route.provider,
+    headroom,
+  );
+  prepared = applyOutputLimit(prepared, estimate.outputTokens, headroom !== null);
   const info = PROVIDERS[route.provider];
   let providerKey: string | null = null;
   if (info.auth !== 'none') {
@@ -294,6 +316,7 @@ export async function proxyRequest(
         ? error.message
         : 'The upstream request failed.';
     const reservationId = reservation.reservationId;
+    const charged = costAfterFailure(estimate, null, null);
     if (reservationId) {
       try {
         context.store.settle({
@@ -301,10 +324,10 @@ export async function proxyRequest(
           ...usageFrom(app, route.provider, estimate, requestId, {
             status: 'error',
             httpStatus: aborted ? 504 : 502,
-            costMicros: 0,
-            costSource: 'none',
-            inputTokens: 0,
-            outputTokens: 0,
+            costMicros: charged.costMicros,
+            costSource: charged.costSource,
+            inputTokens: charged.inputTokens,
+            outputTokens: charged.outputTokens,
           }),
         });
       } catch {
@@ -405,7 +428,7 @@ async function pipeUpstream(
       if (done) break;
       if (!value) continue;
       accumulator.push(decoder.decode(value, { stream: true }));
-      if (!res.write(Buffer.from(value))) await once(res, 'drain');
+      if (!res.write(Buffer.from(value))) await waitForDrain(res);
     }
     accumulator.push(decoder.decode());
   } finally {
@@ -431,13 +454,7 @@ function settleCost(
     return {
       inputTokens: observed.inputTokens,
       outputTokens: observed.outputTokens,
-      costMicros: priceTokens(
-        pricing,
-        provider,
-        estimate.model,
-        observed.inputTokens,
-        observed.outputTokens,
-      ),
+      costMicros: priceObserved(pricing, provider, estimate.model, observed),
       costSource: 'usage',
     };
   }
@@ -479,6 +496,41 @@ function usageFrom(
     httpStatus: patch.httpStatus,
     requestId,
   };
+}
+
+function applyOutputLimit(
+  prepared: PreparedBody,
+  outputTokens: number,
+  capped: boolean,
+): PreparedBody {
+  if (!capped || !isRecord(prepared.json)) return prepared;
+  const json = { ...prepared.json };
+  const current = currentOutputLimit(json);
+  if (current !== null && current <= outputTokens) return prepared;
+  if ('max_output_tokens' in json) json.max_output_tokens = outputTokens;
+  else if ('max_completion_tokens' in json) json.max_completion_tokens = outputTokens;
+  else json.max_tokens = outputTokens;
+  return { ...prepared, json, raw: Buffer.from(JSON.stringify(json)) };
+}
+
+function currentOutputLimit(json: Record<string, unknown>): number | null {
+  for (const key of ['max_completion_tokens', 'max_tokens', 'max_output_tokens']) {
+    const value = json[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value);
+  }
+  return null;
+}
+
+async function waitForDrain(res: ServerResponse): Promise<void> {
+  if (res.writableEnded || res.destroyed) {
+    throw new Error('The client closed the connection.');
+  }
+  await Promise.race([
+    once(res, 'drain'),
+    once(res, 'close').then(() => {
+      throw new Error('The client closed the connection.');
+    }),
+  ]);
 }
 
 function capBody(appName: string, decision: Extract<CapDecision, { ok: false }>): unknown {

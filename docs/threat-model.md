@@ -20,13 +20,13 @@ Anything that can run code as the same user can read `~/.spndr`, talk to the dae
 
 ## What an attacker might try
 
-**A website in the browser.** It cannot read the session cookie (`HttpOnly`). A cross-site POST that looks like a browser request is rejected unless it has the cookie and the CSRF token. JSON requests from another origin fail the CORS preflight because Spndr does not send `Access-Control-Allow-Origin`. Provider key list responses to the browser omit the last four characters. The key itself is never in a response.
+**A website, or any other local client, calling the control API.** Every `/api/v1` route except pairing requires either the dashboard session cookie plus a CSRF token on writes, or the admin token in `~/.spndr/admin-token` (mode 0600) as `Authorization: Bearer`. App `spndr_` tokens never authorize the control API. The CLI sends the admin token. A request with neither credential is rejected.
 
 **A prompt in the log.** The sqlite schema has no column for request or response bodies. The daemon log records provider, app, status, and cost. Tests grep the database and the log for a known prompt and fail if it appears.
 
 **A key on disk.** Production refuses to start a file fallback if the keychain cannot be opened. `SPNDR_KEYSTORE=memory` is an explicit test switch and writes plaintext. Do not set it for real keys.
 
-**Spending past a cap.** The check and the reservation are one sqlite transaction. A second in-flight request sees the first reservation. The estimate is conservative when `max_tokens` is missing (1024 output tokens). Settlement uses the provider's usage when it is present. A response with no usage block keeps the estimate, so the cap can be slightly high, not silently low, for that call.
+**Spending past a cap.** The check and the reservation are one sqlite transaction. A second in-flight request sees the first reservation. When an app has a cap and the request does not set an output limit, Spndr reserves only what the remaining headroom can pay and injects that `max_tokens`, so one call cannot overrun the cap. Unknown models are priced at $150 / $600 per million tokens. Paths Spndr cannot price (images, files, audio, batch, fine-tuning) are refused. Settlement uses provider usage, including OpenRouter `usage.cost` and Anthropic cache tokens, when it is present. A call that ends with no usage, including a timeout or a disconnect, is charged the reservation rather than $0.
 
 **A held approval.** The body stays in the daemon process. The queue row stores the estimate and the model. Timeout denies the request and releases the reservation. Restarting the daemon drops in-memory holds; expired rows are marked expired on the next open.
 

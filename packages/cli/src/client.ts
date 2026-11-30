@@ -1,4 +1,5 @@
-import { SpndrError, type UsageGroup, type UsageRow } from '@spndr/core';
+import fs from 'node:fs';
+import { adminTokenFile, SpndrError, type UsageGroup, type UsageRow } from '@spndr/core';
 import { isProcessAlive, readState } from './daemon-control.js';
 
 export interface ApiUsageEntry {
@@ -46,11 +47,18 @@ export async function apiRequest(
   if (!state || !isProcessAlive(state.pid)) {
     throw new SpndrError('Spndr is not running. Start it with: spndr start');
   }
+  const tokenFile = adminTokenFile(home);
+  if (!fs.existsSync(tokenFile)) {
+    throw new SpndrError('The daemon has no admin token yet. Start it with: spndr start');
+  }
+  const adminToken = fs.readFileSync(tokenFile, 'utf8').trim();
+  const headers: Record<string, string> = { authorization: `Bearer ${adminToken}` };
+  if (body !== undefined) headers['content-type'] = 'application/json';
   let response: Response;
   try {
     response = await fetch(`http://127.0.0.1:${state.port}/api/v1${path}`, {
       method,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {

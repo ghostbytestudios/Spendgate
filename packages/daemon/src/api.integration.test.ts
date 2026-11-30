@@ -1,21 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { startFixture } from './test/harness.js';
+import { adminAuth, startFixture } from './test/harness.js';
 
 describe('control API', () => {
   it('serves health, pricing, and an SSE stream of metadata events', async () => {
     const fixture = await startFixture();
     try {
-      const health = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/health`);
+      const auth = adminAuth(fixture.home);
+      const health = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/health`, {
+        headers: auth,
+      });
       expect(health.status).toBe(200);
       const healthBody = (await health.json()) as { apiVersion: number; pricingVersion: number };
       expect(healthBody.apiVersion).toBe(1);
-      expect(healthBody.pricingVersion).toBe(1);
+      expect(healthBody.pricingVersion).toBe(2);
 
-      const pricing = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/pricing`);
+      const pricing = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/pricing`, {
+        headers: auth,
+      });
       const pricingBody = (await pricing.json()) as { version: number };
-      expect(pricingBody.version).toBe(1);
+      expect(pricingBody.version).toBe(2);
 
-      const events = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/events`);
+      const events = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/events`, {
+        headers: auth,
+      });
       const reader = events.body?.getReader();
       if (!reader) throw new Error('missing event stream');
       const decoder = new TextDecoder();
@@ -29,7 +36,7 @@ describe('control API', () => {
 
       const created = await fetch(`http://127.0.0.1:${fixture.daemon.port}/api/v1/apps`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { ...auth, 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'cursor' }),
       });
       expect(created.status).toBe(201);
