@@ -1,4 +1,5 @@
-# Demo dashboard with mock data. Deploys only from main, after Pages is enabled.
+# Demo dashboard with mock data.
+# Builds on main. Deploys only when Pages is enabled and its source is GitHub Actions.
 name: Pages
 
 on:
@@ -8,20 +9,20 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    name: Deploy demo dashboard
+  build:
+    name: Build demo dashboard
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
     steps:
       - uses: actions/checkout@v5
       - name: Set up pnpm
@@ -37,6 +38,35 @@ jobs:
           VITE_SPNDR_DEMO: 'true'
           VITE_BASE: /Spendgate/
         run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-demo
+          path: packages/web/dist
+          if-no-files-found: error
+          retention-days: 1
+      - name: See if GitHub Pages is enabled
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pages-gate.mjs
+
+  deploy:
+    name: Deploy demo dashboard
+    needs: build
+    if: needs.build.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pages-demo
+          path: packages/web/dist
       - uses: actions/upload-pages-artifact@v3
         with:
           path: packages/web/dist
