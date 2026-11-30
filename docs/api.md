@@ -37,7 +37,7 @@ If the request includes an `Origin` header, it has to be this daemon's own loopb
 
 A request whose estimate is above the app's threshold waits in memory. The body is not written to sqlite. `spndr approve --watch` prints new holds. `spndr approve <id> allow` or `deny` resolves one. If nobody answers before the timeout, Spndr denies the request.
 
-Prices are the versioned file shipped with Spndr, or `~/.spndr/pricing.json` when that file exists. A completed request is settled from the provider's usage block. The estimate is only a hold so the cap can be checked before the call.
+Prices are the versioned file shipped with Spndr, or `~/.spndr/pricing.json` when that file exists. A completed request is settled from the provider's usage block: token counts, Anthropic cache tokens (cache writes at 1.25× input, cache reads at 0.1×), or OpenRouter's `usage.cost` when that field is present. The estimate is only a hold so the cap can be checked before the call. A model missing from the table is priced at the most expensive listed rate for that provider, and the proxy holds it for approval when the app has an approval rule. Paths outside the priced set (see [proxy.md](proxy.md)) are refused with **403** `endpoint_not_priceable`, or held the same way.
 
 ## Login service
 

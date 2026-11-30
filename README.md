@@ -77,9 +77,10 @@ After `pnpm build`, `pnpm spndr -- status` runs the same CLI.
 | OpenRouter | `http://127.0.0.1:8787/openrouter/v1` | `Bearer spndr_...`     |
 | Ollama     | `http://127.0.0.1:8787/ollama`        | `Bearer spndr_...`     |
 
-Ollama does not need a provider key. The other three do. Streaming responses (SSE) are passed through.
-For OpenAI and OpenRouter streams, Spndr adds `stream_options.include_usage` so the final event carries
-token counts. See [docs/proxy.md](docs/proxy.md).
+Ollama does not need a provider key. The other three do. Streaming responses (SSE, and Ollama's
+native NDJSON) are passed through.
+For OpenAI and OpenRouter **chat completion** streams, Spndr adds `stream_options.include_usage` so the
+final event carries token counts. That field is not added to `/v1/responses`. See [docs/proxy.md](docs/proxy.md).
 
 ## CLI
 
@@ -131,10 +132,13 @@ More detail is in [docs/cli.md](docs/cli.md).
 ## Caps and prices
 
 Before a request is forwarded, Spndr estimates input tokens from the JSON text (about 4 characters
-each) and output tokens from `max_tokens` / `max_completion_tokens` / `max_output_tokens`. If none of
-those is set, it assumes 1024 output tokens. That estimate, plus any in-flight reservation, is checked
-against the daily cap and then the monthly cap. Over the cap, the daemon returns **402** and does not
-call the provider:
+each). Output tokens come from `max_tokens`, `max_completion_tokens`, `max_output_tokens`, or Ollama's
+`num_predict`. When the app has a spend cap and none of those is set, the estimate uses the model's
+maximum output, then Spndr lowers it — and writes that limit onto the request — until the worst case
+fits the money still left under the cap. If one output token still does not fit, the daemon returns
+**402** and does not call the provider. An app with no cap assumes 1024 output tokens when the request
+sets no limit. The estimate, plus any in-flight reservation, is checked against the daily cap and then
+the monthly cap:
 
 ```json
 {
@@ -150,14 +154,31 @@ call the provider:
 ```
 
 After the provider responds, Spndr replaces the estimate with the usage block in the body or, for a
-stream, in the last events. If a successful response has no usage block, the estimate is what gets
-logged and a `~` appears in front of the cost in `spndr log`. Prices come from
-`packages/core/src/pricing.json` (version 1, dated 2026-11-30). Unknown models use a conservative
-provider default so a missing row does not under-count. Copy that file to `~/.spndr/pricing.json` to
-override it. These numbers are for enforcement, not an invoice.
+stream, in the last events. Chat Completions usage is `usage.prompt_tokens` /
+`usage.completion_tokens`. The Responses API reports `usage` on the final object, and a stream puts
+that object on `response.usage` inside `response.completed`. Anthropic usage is `input_tokens` and
+`output_tokens`, plus `cache_creation_input_tokens` (1.25× the input price) and
+`cache_read_input_tokens` (0.1×). OpenRouter's `usage.cost`, when present, is the logged dollar
+amount. If a successful response has no usage block, the estimate is what gets logged and a `~`
+appears in front of the cost in `spndr log`.
 
-Two requests at once cannot both pass a cap they would share. The reservation is held until the
-response is settled, and a reservation left behind by a crash stops counting after 15 minutes.
+Prices come from `packages/core/src/pricing.json` (version 1, dated 2026-11-30). That table includes
+`o1-pro` ($150 / $600 per million), `gpt-4.5-preview` ($75 / $150), `o3-pro` ($20 / $80), and the
+OpenRouter id `openai/o1-pro`. A model that is not listed is priced at the most expensive known rate
+for its provider (OpenAI and OpenRouter use the o1-pro tier) and `rateFor` returns `known: false`.
+When the app has an approval rule, an unknown model is held even if the estimate is under the dollar
+threshold. Copy the file to `~/.spndr/pricing.json` to override it. These numbers are for enforcement,
+not an invoice.
+
+Only token endpoints are priced. Other paths (images, audio, files, batches, fine-tunes) get **403**
+`endpoint_not_priceable`, or a hold when an approval rule is set. `GET` and `HEAD`, including
+`/v1/models`, are forwarded and recorded at $0. The allowlist is in [docs/proxy.md](docs/proxy.md).
+
+Two requests at once cannot both pass a cap they would share. The reservation stays in force for the
+whole request, including an approval wait, and is refreshed while that request is in flight. It is
+removed when the response is settled. A hold opened before UTC midnight still counts against the new
+day until it is released. A reservation left by a crash is dropped the next time the daemon starts, and
+a hold that stops being refreshed stops counting after 15 minutes.
 
 ## Layout
 

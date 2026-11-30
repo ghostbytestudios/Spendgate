@@ -41,6 +41,9 @@ describe('control API authentication', () => {
         const body = (await response.json()) as { error: { type: string } };
         expect(body.error.type).toBe('unauthorized');
       }
+      const events = responses[5];
+      expect(events?.headers.get('content-type')).toContain('application/json');
+      expect(events?.headers.get('content-type')).not.toContain('text/event-stream');
 
       const caps = await controlFetch(fixture.home, fixture.daemon.port, '/apps/demo/caps');
       const capsBody = (await caps.json()) as { dailyUsd: number | null };
