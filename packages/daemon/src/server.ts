@@ -43,8 +43,14 @@ export interface CreateDaemonOptions {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   logStderr?: boolean;
+  /** Idle timeout for a non-streaming upstream call. */
   requestTimeoutMs?: number;
+  /** Idle timeout for a streaming upstream call. */
   streamTimeoutMs?: number;
+  /** Hard cap for a non-streaming upstream call. */
+  requestHardTimeoutMs?: number;
+  /** Hard cap for a streaming upstream call. */
+  streamHardTimeoutMs?: number;
 }
 
 export async function createDaemon(options: CreateDaemonOptions): Promise<DaemonHandle> {
@@ -86,6 +92,12 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
       ? { requestTimeoutMs: options.requestTimeoutMs }
       : {}),
     ...(options.streamTimeoutMs !== undefined ? { streamTimeoutMs: options.streamTimeoutMs } : {}),
+    ...(options.requestHardTimeoutMs !== undefined
+      ? { requestHardTimeoutMs: options.requestHardTimeoutMs }
+      : {}),
+    ...(options.streamHardTimeoutMs !== undefined
+      ? { streamHardTimeoutMs: options.streamHardTimeoutMs }
+      : {}),
   };
 
   const server = http.createServer((req, res) => {
@@ -202,6 +214,7 @@ export async function createDaemon(options: CreateDaemonOptions): Promise<Daemon
     close: async () => {
       if (closing) return;
       closing = true;
+      server.closeIdleConnections();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });

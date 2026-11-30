@@ -3,9 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDaemon, type DaemonHandle } from '@spndr/daemon';
 import { MemoryKeyStore, openStore, type ProviderId } from '@spndr/core';
-import { startMock } from './mock-upstream.js';
+import { startMock, type MockHandler } from './mock-upstream.js';
 
-export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: number }): Promise<{
+export async function startFixture(options?: {
+  holdFirst?: boolean;
+  dailyUsd?: number;
+  requestTimeoutMs?: number;
+  streamTimeoutMs?: number;
+  requestHardTimeoutMs?: number;
+  streamHardTimeoutMs?: number;
+  handle?: MockHandler;
+}): Promise<{
   home: string;
   daemon: DaemonHandle;
   token: string;
@@ -13,7 +21,7 @@ export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: n
   close: () => Promise<void>;
 }> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spndr-'));
-  const mock = await startMock({ holdFirst: options?.holdFirst });
+  const mock = await startMock({ holdFirst: options?.holdFirst, handle: options?.handle });
   const keystore = new MemoryKeyStore();
   await keystore.set('openai', 'sk-provider-test-key');
   await keystore.set('anthropic', 'sk-ant-provider-test');
@@ -24,7 +32,22 @@ export async function startFixture(options?: { holdFirst?: boolean; dailyUsd?: n
       mock.url,
     ]),
   ) as Record<ProviderId, string>;
-  const daemon = await createDaemon({ home, port: 0, keystore, upstreams });
+  const daemon = await createDaemon({
+    home,
+    port: 0,
+    keystore,
+    upstreams,
+    ...(options?.requestTimeoutMs !== undefined
+      ? { requestTimeoutMs: options.requestTimeoutMs }
+      : {}),
+    ...(options?.streamTimeoutMs !== undefined ? { streamTimeoutMs: options.streamTimeoutMs } : {}),
+    ...(options?.requestHardTimeoutMs !== undefined
+      ? { requestHardTimeoutMs: options.requestHardTimeoutMs }
+      : {}),
+    ...(options?.streamHardTimeoutMs !== undefined
+      ? { streamHardTimeoutMs: options.streamHardTimeoutMs }
+      : {}),
+  });
   const store = openStore(home);
   const created = store.createApp('demo');
   if (options?.dailyUsd !== undefined) store.setCap('demo', 'daily', options.dailyUsd);

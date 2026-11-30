@@ -36,8 +36,11 @@ Response bytes are copied through, including `text/event-stream`. Hop-by-hop hea
 `content-encoding` are not copied, because Node has already decoded the body.
 
 Non-2xx responses from the provider are passed through so SDKs see the provider's error. If the
-provider cannot be reached, Spndr returns **502**. If the attempt exceeds the timeout (120 seconds,
-or 10 minutes for a stream), Spndr returns **504**.
+provider cannot be reached, Spndr returns **502**. A call that goes quiet is aborted after the idle
+timeout (120 seconds, or 10 minutes for a stream) and Spndr returns **504**. A call that keeps
+sending bytes is stopped at a longer hard cap (10 minutes, or 30 minutes for a stream), also **504**.
+If the client disconnects, Spndr records a client abort (**499**) and does not start the provider
+call when that happens while the request is still waiting for approval.
 
 Request bodies are limited to 10 MB (**413**). `SIGTERM` stops new connections, waits up to 5 seconds
 for in-flight work, then aborts what is left.
@@ -48,5 +51,8 @@ OpenAI-compatible streams get `stream_options.include_usage: true` added when th
 `stream: true` and did not already ask for usage. Anthropic usage is read from `message_start` and
 `message_delta`. Ollama usage is read from `prompt_eval_count` and `eval_count`.
 
-The logged cost uses the price table. Actual token counts replace the estimate. A reservation that
-outlives the process (a crash mid-request) expires after 15 minutes and stops counting against the cap.
+The logged cost uses the price table. Actual token counts replace the estimate. If the client
+disconnects or the call times out after the provider was contacted, Spndr settles from the usage it
+already saw. With no usage block, it charges the reserved estimate, or a higher estimate when the
+output bytes already streamed imply more tokens. That row is not $0. A reservation that outlives the
+process (a crash mid-request) expires after 15 minutes and stops counting against the cap.
