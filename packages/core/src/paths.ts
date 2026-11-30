@@ -15,7 +15,7 @@ export const DEFAULT_HOST = '127.0.0.1' as const;
 /**
  * A reservation that stops being refreshed stops counting after this long.
  * In-flight requests (an approval wait of up to 24 hours, then a stream of up
- * to 10 minutes) refresh sooner than this, so a live hold is not deleted.
+ * to 30 minutes) refresh sooner than this, so a live hold is not deleted.
  */
 export const RESERVATION_TTL_MS = 15 * 60 * 1000;
 /** How often an in-flight reservation extends its expiry by `RESERVATION_TTL_MS`. */

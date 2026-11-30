@@ -62,8 +62,11 @@ decoded the body.
 Spndr injects.
 
 Non-2xx responses from the provider are passed through so SDKs see the provider's error. If the
-provider cannot be reached, Spndr returns **502**. If the attempt exceeds the timeout (120 seconds,
-or 10 minutes for a stream), Spndr returns **504**.
+provider cannot be reached, Spndr returns **502**. A call that goes quiet is aborted after the idle
+timeout (120 seconds, or 10 minutes for a stream) and Spndr returns **504**. A call that keeps
+sending bytes is stopped at a longer hard cap (10 minutes, or 30 minutes for a stream), also **504**.
+If the client disconnects, Spndr records a client abort (**499**) and does not start the provider
+call when that happens while the request is still waiting for approval.
 
 Request bodies are limited to 10 MB (**413**). `SIGTERM` stops new connections, waits up to 5 seconds
 for in-flight work, then aborts what is left.
@@ -90,3 +93,7 @@ headroom left under the cap. That limit is written onto the request (`max_tokens
 for the whole request, including an approval wait, and is refreshed while that request is in flight.
 A hold opened before UTC midnight still counts against the new day. A reservation left by a crash is
 dropped when the daemon starts. A hold that stops being refreshed stops counting after 15 minutes.
+
+If the client disconnects or the call times out after the provider was contacted, Spndr settles from
+the usage it already saw. With no usage block, it charges the reserved estimate, or a higher estimate
+when the output bytes already streamed imply more tokens. That row is not $0. A read-only call stays $0.

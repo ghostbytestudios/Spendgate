@@ -1,4 +1,5 @@
 import http from 'node:http';
+import type { Socket } from 'node:net';
 
 export interface CapturedRequest {
   method: string | undefined;
@@ -13,9 +14,15 @@ export interface MockResponse {
   body: string;
 }
 
+export type MockHandler = (
+  request: CapturedRequest,
+  res: http.ServerResponse,
+) => Promise<void> | void;
+
 export async function startMock(options?: {
   holdFirst?: boolean;
   respond?: (request: CapturedRequest) => MockResponse | undefined;
+  handle?: MockHandler;
 }): Promise<{
   url: string;
   requests: CapturedRequest[];
@@ -23,6 +30,7 @@ export async function startMock(options?: {
   close: () => Promise<void>;
 }> {
   const requests: CapturedRequest[] = [];
+  const sockets = new Set<Socket>();
   let releaseHold = (): void => {};
   const held = options?.holdFirst
     ? new Promise<void>((resolve) => {
@@ -39,6 +47,10 @@ export async function startMock(options?: {
     const captured = { method: req.method, url: req.url, headers: req.headers, body };
     requests.push(captured);
     if (held && requests.length === 1) await held;
+    if (options?.handle) {
+      await options.handle(captured, res);
+      return;
+    }
 
     const custom = options?.respond?.(captured);
     if (custom) {
@@ -80,6 +92,10 @@ export async function startMock(options?: {
     );
   });
 
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve());
   });
@@ -91,6 +107,7 @@ export async function startMock(options?: {
     release: () => releaseHold(),
     close: () =>
       new Promise((resolve, reject) => {
+        for (const socket of sockets) socket.destroy();
         server.close((error) => (error ? reject(error) : resolve()));
       }),
   };

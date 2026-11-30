@@ -1,4 +1,3 @@
-import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import {
@@ -30,8 +29,14 @@ import type { EventHub } from './events.js';
 import type { Logger } from './logger.js';
 import { joinUpstream, type ProviderRoute } from './route.js';
 
-const REQUEST_TIMEOUT_MS = 120_000;
-const STREAM_TIMEOUT_MS = 10 * 60 * 1000;
+/** Silence allowed while a non-streaming upstream call is in progress. */
+const REQUEST_IDLE_MS = 120_000;
+/** Silence allowed while a streaming upstream call is in progress. */
+const STREAM_IDLE_MS = 10 * 60 * 1000;
+/** Wall-clock cap for a non-streaming call that keeps making progress. */
+const REQUEST_HARD_MS = 10 * 60 * 1000;
+/** Wall-clock cap for a stream that keeps making progress. */
+const STREAM_HARD_MS = 30 * 60 * 1000;
 /**
  * Hop-by-hop response headers, plus content-encoding and content-length.
  * Fetch has already decoded the body, so those two no longer describe the bytes.
@@ -84,8 +89,21 @@ export interface ProxyContext {
   fetchImpl: typeof fetch;
   inflight: Set<AbortController>;
   now: () => Date;
+  /** Idle timeout for a non-streaming upstream call. Defaults to 120 seconds. */
   requestTimeoutMs?: number;
+  /** Idle timeout for a streaming upstream call. Defaults to 10 minutes. */
   streamTimeoutMs?: number;
+  /** Hard cap for a non-streaming call. Defaults to 10 minutes. */
+  requestHardTimeoutMs?: number;
+  /** Hard cap for a streaming call. Defaults to 30 minutes. */
+  streamHardTimeoutMs?: number;
+}
+
+type AbortReason = 'timeout' | 'client';
+
+interface UpstreamProgress {
+  usage: TokenUsage | null;
+  outputBytes: number;
 }
 
 export async function proxyRequest(
@@ -275,170 +293,259 @@ export async function proxyRequest(
   }
 
   const reservationId = reservation.reservationId ?? '';
-  try {
-    const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
-    const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
-    if (rule && approvalReason) {
-      const approval = context.store.createApproval({
-        appId: app.id,
-        appName: app.name,
-        provider: route.provider,
-        model: estimate.model,
-        estimateMicros: estimate.costMicros,
-        timeoutMs: rule.timeoutMs,
-        now: context.now(),
-      });
-      context.events.publish({
-        type: 'approval.requested',
-        at: approval.createdAt,
-        id: approval.id,
-        app: app.name,
-        provider: route.provider,
-        model: estimate.model,
-        estimateMicros: estimate.costMicros,
-        expiresAt: approval.expiresAt,
-      });
-      const decision = await context.approvals.hold(approval.id, rule.timeoutMs);
-      const status =
-        decision === 'allowed' ? 'allowed' : decision === 'denied' ? 'denied' : 'expired';
-      context.store.resolveApproval(approval.id, status);
-      context.events.publish({
-        type: 'approval.resolved',
-        at: new Date().toISOString(),
-        id: approval.id,
-        app: app.name,
-        decision: status,
-      });
-      if (decision !== 'allowed') {
-        context.store.release(reservationId);
-        context.store.insertUsage(
-          usageFrom(app, route.provider, estimate, requestId, {
-            status: 'rejected',
-            httpStatus: 403,
-            costMicros: 0,
-            costSource: 'none',
-          }),
-        );
-        sendJson(
-          res,
-          403,
-          errorBody(
-            decision === 'expired' ? 'approval_expired' : 'approval_denied',
-            approvalDenialMessage(decision, approvalReason, info.label, estimate.model, route.rest),
-            { approvalId: approval.id, app: app.name, reason: approvalReason },
-          ),
-        );
-        return;
-      }
-    }
-  } catch (error) {
-    try {
-      context.store.release(reservationId);
-    } catch {
-      // The hold was already released, or the database is closing.
-    }
-    throw error;
-  }
-
-  const controller = new AbortController();
-  context.inflight.add(controller);
   const streaming = requestStreams(route, prepared.json, prepared.stream);
-  const timeoutMs = streaming
-    ? (context.streamTimeoutMs ?? STREAM_TIMEOUT_MS)
-    : (context.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onClose = (): void => {
-    if (!res.writableEnded) controller.abort();
+  let abortReason: AbortReason | null = null;
+  let approvalId: string | null = null;
+  let controller: AbortController | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
+  let upstreamCalled = false;
+  const progress: UpstreamProgress = { usage: null, outputBytes: 0 };
+  const pauseIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = undefined;
   };
-  res.on('close', onClose);
+  const onDisconnect = (): void => {
+    if (res.writableEnded || res.writableFinished) return;
+    if (!abortReason) abortReason = 'client';
+    if (approvalId) context.approvals.decide(approvalId, 'denied');
+    controller?.abort();
+    if (req.socket && !req.socket.destroyed) req.socket.destroy();
+  };
+  res.on('close', onDisconnect);
+  const touch = (): void => {
+    if (abortReason) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () => {
+        if (!abortReason) abortReason = 'timeout';
+        controller?.abort();
+      },
+      idleMs(context, streaming),
+    );
+  };
 
   try {
-    const upstreamUrl = joinUpstream(
-      context.upstreams[route.provider],
-      route.rest,
-      req.url ?? route.rest,
-    );
-    const headers = buildUpstreamHeaders(req, route.provider, providerKey);
-    const upstream = await context.fetchImpl(upstreamUrl, {
-      method: req.method,
-      headers,
-      body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
-      signal: controller.signal,
-    });
-    const observed = await pipeUpstream(upstream, res, streaming);
-    const settled =
-      endpoint === 'readonly'
-        ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
-        : settleCost(context.pricing, route.provider, estimate, observed, upstream.status);
-    const reservationId = reservation.reservationId;
-    if (!reservationId) throw new Error('missing reservation');
-    context.store.settle({
-      reservationId,
-      ...usageFrom(app, route.provider, estimate, requestId, {
-        status: upstream.status >= 400 ? 'error' : 'ok',
-        httpStatus: upstream.status,
-        ...settled,
-      }),
-    });
-    context.logger.info(
-      `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${upstream.status} costMicros=${settled.costMicros} request=${requestId}`,
-    );
-    context.events.publish({
-      type: 'usage.recorded',
-      at: new Date().toISOString(),
-      app: app.name,
-      provider: route.provider,
-      model: estimate.model,
-      inputTokens: settled.inputTokens,
-      outputTokens: settled.outputTokens,
-      costMicros: settled.costMicros,
-      status: upstream.status >= 400 ? 'error' : 'ok',
-      httpStatus: upstream.status,
-      requestId,
-    });
-  } catch (error) {
-    const aborted = controller.signal.aborted;
-    const message = aborted
-      ? `The ${info.label} request timed out.`
-      : error instanceof Error
-        ? error.message
-        : 'The upstream request failed.';
-    const reservationId = reservation.reservationId;
-    if (reservationId) {
-      try {
-        context.store.settle({
-          reservationId,
-          ...usageFrom(app, route.provider, estimate, requestId, {
-            status: 'error',
-            httpStatus: aborted ? 504 : 502,
+    try {
+      const knownModel = context.pricing.rateFor(route.provider, estimate.model).known;
+      const approvalReason = approvalHoldReason(endpoint, knownModel, estimate.costMicros, rule);
+      if (rule && approvalReason) {
+        const approval = context.store.createApproval({
+          appId: app.id,
+          appName: app.name,
+          provider: route.provider,
+          model: estimate.model,
+          estimateMicros: estimate.costMicros,
+          timeoutMs: rule.timeoutMs,
+          now: context.now(),
+        });
+        context.events.publish({
+          type: 'approval.requested',
+          at: approval.createdAt,
+          id: approval.id,
+          app: app.name,
+          provider: route.provider,
+          model: estimate.model,
+          estimateMicros: estimate.costMicros,
+          expiresAt: approval.expiresAt,
+        });
+        approvalId = approval.id;
+        const pending = context.approvals.hold(approval.id, rule.timeoutMs);
+        if (abortReason === 'client' || res.destroyed) {
+          context.approvals.decide(approval.id, 'denied');
+        }
+        const decision = await pending;
+        approvalId = null;
+        const clientLeft = abortReason === 'client' || res.destroyed;
+        const status = clientLeft
+          ? 'denied'
+          : decision === 'allowed'
+            ? 'allowed'
+            : decision === 'denied'
+              ? 'denied'
+              : 'expired';
+        context.store.resolveApproval(approval.id, status);
+        context.events.publish({
+          type: 'approval.resolved',
+          at: new Date().toISOString(),
+          id: approval.id,
+          app: app.name,
+          decision: status,
+        });
+        if (decision !== 'allowed' || clientLeft) {
+          releaseRejected(context, reservationId, app, route.provider, estimate, requestId, {
+            httpStatus: clientLeft ? 499 : 403,
             costMicros: 0,
             costSource: 'none',
             inputTokens: 0,
             outputTokens: 0,
-          }),
-        });
-      } catch {
+          });
+          if (!clientLeft) {
+            sendJson(
+              res,
+              403,
+              errorBody(
+                decision === 'expired' ? 'approval_expired' : 'approval_denied',
+                approvalDenialMessage(
+                  decision === 'expired' ? 'expired' : 'denied',
+                  approvalReason,
+                  info.label,
+                  estimate.model,
+                  route.rest,
+                ),
+                { approvalId: approval.id, app: app.name, reason: approvalReason },
+              ),
+            );
+          }
+          return;
+        }
+      }
+    } catch (error) {
+      try {
         context.store.release(reservationId);
+      } catch {
+        // The hold was already released, or the database is closing.
+      }
+      throw error;
+    }
+
+    if (abortReason === 'client' || res.destroyed) {
+      releaseRejected(context, reservationId, app, route.provider, estimate, requestId, {
+        httpStatus: 499,
+        costMicros: 0,
+        costSource: 'none',
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      return;
+    }
+
+    controller = new AbortController();
+    context.inflight.add(controller);
+    hardTimer = setTimeout(
+      () => {
+        if (!abortReason) abortReason = 'timeout';
+        controller?.abort();
+      },
+      hardMs(context, streaming),
+    );
+    touch();
+
+    try {
+      const upstreamUrl = joinUpstream(
+        context.upstreams[route.provider],
+        route.rest,
+        req.url ?? route.rest,
+      );
+      const headers = buildUpstreamHeaders(req, route.provider, providerKey);
+      upstreamCalled = true;
+      const upstream = await context.fetchImpl(upstreamUrl, {
+        method: req.method,
+        headers,
+        body: hasRequestBody(req.method) ? new Uint8Array(prepared.raw) : undefined,
+        signal: controller.signal,
+      });
+      touch();
+      const observed = await pipeUpstream(
+        upstream,
+        res,
+        streaming,
+        controller.signal,
+        touch,
+        pauseIdle,
+        progress,
+      );
+      const settled =
+        endpoint === 'readonly'
+          ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
+          : settleCost(context.pricing, route.provider, estimate, observed, upstream.status);
+      if (!reservationId) throw new Error('missing reservation');
+      context.store.settle({
+        reservationId,
+        ...usageFrom(app, route.provider, estimate, requestId, {
+          status: upstream.status >= 400 ? 'error' : 'ok',
+          httpStatus: upstream.status,
+          ...settled,
+        }),
+      });
+      context.logger.info(
+        `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${upstream.status} costMicros=${settled.costMicros} request=${requestId}`,
+      );
+      publishUsage(context, app.name, route.provider, estimate.model, requestId, {
+        ...settled,
+        status: upstream.status >= 400 ? 'error' : 'ok',
+        httpStatus: upstream.status,
+      });
+    } catch (error) {
+      if (!upstreamCalled) {
+        try {
+          context.store.release(reservationId);
+        } catch {
+          // The hold was already released, or the database is closing.
+        }
+        throw error;
+      }
+      if (!abortReason && (res.destroyed || !res.writable)) abortReason = 'client';
+      const httpStatus = abortReason === 'client' ? 499 : abortReason === 'timeout' ? 504 : 502;
+      const message =
+        abortReason === 'client'
+          ? `Client abort (499) before the ${info.label} response finished.`
+          : abortReason === 'timeout'
+            ? `The ${info.label} request timed out.`
+            : error instanceof Error
+              ? error.message
+              : 'The upstream request failed.';
+      const settled =
+        endpoint === 'readonly'
+          ? { inputTokens: 0, outputTokens: 0, costMicros: 0, costSource: 'none' as const }
+          : settleInterrupted(context.pricing, route.provider, estimate, progress);
+      if (reservationId) {
+        try {
+          context.store.settle({
+            reservationId,
+            ...usageFrom(app, route.provider, estimate, requestId, {
+              status: 'error',
+              httpStatus,
+              ...settled,
+            }),
+          });
+        } catch {
+          context.store.release(reservationId);
+        }
+      }
+      const line = `proxy provider=${route.provider} app=${app.name} model=${estimate.model} status=${httpStatus} costMicros=${settled.costMicros} request=${requestId} ${redact(message)}`;
+      if (abortReason === 'client') context.logger.info(line);
+      else context.logger.error(line);
+      publishUsage(context, app.name, route.provider, estimate.model, requestId, {
+        ...settled,
+        status: 'error',
+        httpStatus,
+      });
+      if (abortReason === 'client') {
+        if (!res.destroyed) res.destroy();
+      } else if (!res.headersSent && !res.destroyed) {
+        sendJson(
+          res,
+          httpStatus,
+          errorBody(
+            abortReason === 'timeout' ? 'upstream_timeout' : 'upstream_unreachable',
+            redact(message),
+            { provider: route.provider },
+          ),
+        );
+      } else if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch {
+          // The socket is already gone.
+        }
       }
     }
-    context.logger.error(
-      `upstream provider=${route.provider} app=${app.name} request=${requestId} ${redact(message)}`,
-    );
-    if (!res.headersSent) {
-      sendJson(
-        res,
-        aborted ? 504 : 502,
-        errorBody(aborted ? 'upstream_timeout' : 'upstream_unreachable', redact(message), {
-          provider: route.provider,
-        }),
-      );
-    } else if (!res.writableEnded) {
-      res.end();
-    }
   } finally {
-    clearTimeout(timer);
-    res.off('close', onClose);
-    context.inflight.delete(controller);
+    if (idleTimer) clearTimeout(idleTimer);
+    if (hardTimer) clearTimeout(hardTimer);
+    res.off('close', onDisconnect);
+    if (controller) context.inflight.delete(controller);
   }
 }
 
@@ -537,10 +644,26 @@ function contentTypeStreams(contentType: string): boolean {
   );
 }
 
+function idleMs(context: ProxyContext, stream: boolean): number {
+  return stream
+    ? (context.streamTimeoutMs ?? STREAM_IDLE_MS)
+    : (context.requestTimeoutMs ?? REQUEST_IDLE_MS);
+}
+
+function hardMs(context: ProxyContext, stream: boolean): number {
+  return stream
+    ? (context.streamHardTimeoutMs ?? STREAM_HARD_MS)
+    : (context.requestHardTimeoutMs ?? REQUEST_HARD_MS);
+}
+
 async function pipeUpstream(
   upstream: Response,
   res: ServerResponse,
   clientAskedForStream: boolean,
+  signal: AbortSignal,
+  onActivity: () => void,
+  pauseIdle: () => void,
+  progress: UpstreamProgress,
 ): Promise<TokenUsage | null> {
   const contentType = upstream.headers.get('content-type') ?? '';
   const stream = clientAskedForStream || contentTypeStreams(contentType);
@@ -553,39 +676,244 @@ async function pipeUpstream(
     res.writeHead(upstream.status);
   }
   if (!upstream.body) {
-    res.end();
+    endResponse(res);
     return null;
   }
-  if (!stream) {
-    const bytes = Buffer.from(await upstream.arrayBuffer());
-    res.end(bytes);
-    const type = contentType;
-    if (!type.includes('json') && !bytes[0]) return null;
-    if (bytes.length === 0) return null;
-    if (bytes[0] !== 0x7b && bytes[0] !== 0x5b) return null;
+  const reader = upstream.body.getReader();
+  try {
+    if (!stream) return await readBuffered(reader, res, signal, onActivity, progress, contentType);
+    return await readStream(reader, res, signal, onActivity, pauseIdle, progress);
+  } finally {
+    await reader.cancel().catch(() => undefined);
     try {
-      return extractUsage(JSON.parse(bytes.toString('utf8')) as unknown);
+      reader.releaseLock();
     } catch {
-      return null;
+      // cancel() already released the reader.
     }
   }
+}
+
+async function readBuffered(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  res: ServerResponse,
+  signal: AbortSignal,
+  onActivity: () => void,
+  progress: UpstreamProgress,
+  contentType: string,
+): Promise<TokenUsage | null> {
+  const chunks: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await readWithSignal(reader, signal);
+    if (done) break;
+    if (!value) continue;
+    onActivity();
+    progress.outputBytes += value.byteLength;
+    chunks.push(value);
+  }
+  const bytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+  progress.usage = usageFromBuffer(bytes, contentType);
+  endResponse(res, bytes);
+  return progress.usage;
+}
+
+async function readStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  res: ServerResponse,
+  signal: AbortSignal,
+  onActivity: () => void,
+  pauseIdle: () => void,
+  progress: UpstreamProgress,
+): Promise<TokenUsage | null> {
   const accumulator = new UsageAccumulator();
-  const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithSignal(reader, signal);
       if (done) break;
       if (!value) continue;
+      onActivity();
+      progress.outputBytes += value.byteLength;
       accumulator.push(decoder.decode(value, { stream: true }));
-      if (!res.write(Buffer.from(value))) await once(res, 'drain');
+      if (!writeChunk(res, value) && res.writableNeedDrain) {
+        pauseIdle();
+        try {
+          await waitForDrain(res, signal);
+        } finally {
+          onActivity();
+        }
+      }
     }
     accumulator.push(decoder.decode());
   } finally {
-    reader.releaseLock();
+    progress.usage = accumulator.finish();
   }
-  res.end();
-  return accumulator.finish();
+  endResponse(res);
+  return progress.usage;
+}
+
+function writeChunk(res: ServerResponse, value: Uint8Array): boolean {
+  if (res.destroyed || res.writableEnded || !res.writable) {
+    throw clientAbortError();
+  }
+  return res.write(Buffer.from(value));
+}
+
+function endResponse(res: ServerResponse, body?: Buffer): void {
+  if (res.writableEnded || res.destroyed || !res.writable) return;
+  try {
+    if (body) res.end(body);
+    else res.end();
+  } catch {
+    // The client went away as the body finished.
+  }
+}
+
+function readWithSignal(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (signal.aborted) return Promise.reject(clientAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      void reader.cancel().catch(() => undefined);
+      reject(clientAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    reader.read().then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error instanceof Error ? error : clientAbortError());
+      },
+    );
+  });
+}
+
+function waitForDrain(res: ServerResponse, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || res.destroyed || res.writableEnded || !res.writable) {
+    return Promise.reject(clientAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const cleanup = (): void => {
+      res.off('drain', onDrain);
+      res.off('close', onStop);
+      res.off('error', onStop);
+      signal.removeEventListener('abort', onStop);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onStop = (): void => {
+      cleanup();
+      reject(clientAbortError());
+    };
+    res.on('drain', onDrain);
+    res.on('close', onStop);
+    res.on('error', onStop);
+    signal.addEventListener('abort', onStop, { once: true });
+  });
+}
+
+function clientAbortError(): Error {
+  const error = new Error('The client disconnected.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function usageFromBuffer(bytes: Buffer, contentType: string): TokenUsage | null {
+  if (!contentType.includes('json') && !bytes[0]) return null;
+  if (bytes.length === 0) return null;
+  if (bytes[0] !== 0x7b && bytes[0] !== 0x5b) return null;
+  try {
+    return extractUsage(JSON.parse(bytes.toString('utf8')) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+function tokensFromBytes(bytes: number): number {
+  if (bytes <= 0) return 0;
+  return Math.ceil(bytes / 4);
+}
+
+function observedCost(
+  pricing: PricingTable,
+  provider: ProviderId,
+  estimate: UsageEstimate,
+  observed: TokenUsage,
+): number {
+  const fromTokens = priceTokens(
+    pricing,
+    provider,
+    estimate.model,
+    observed.inputTokens,
+    observed.outputTokens,
+    {
+      cacheCreationInputTokens: observed.cacheCreationInputTokens,
+      cacheReadInputTokens: observed.cacheReadInputTokens,
+    },
+  );
+  if (
+    provider === 'openrouter' &&
+    observed.costUsd !== undefined &&
+    Number.isFinite(observed.costUsd) &&
+    observed.costUsd >= 0
+  ) {
+    return usdToMicros(observed.costUsd);
+  }
+  return fromTokens;
+}
+
+/**
+ * A priced call that reached the provider is never settled at zero. Partial
+ * usage wins. Otherwise charge the reserved estimate, and more when the bytes
+ * already streamed imply a larger output than that estimate. Read-only calls
+ * stay at zero.
+ */
+function settleInterrupted(
+  pricing: PricingTable,
+  provider: ProviderId,
+  estimate: UsageEstimate,
+  progress: UpstreamProgress,
+): {
+  inputTokens: number;
+  outputTokens: number;
+  costMicros: number;
+  costSource: 'usage' | 'estimate';
+} {
+  const observed = progress.usage;
+  if (observed && sawUsage(observed)) {
+    return {
+      inputTokens: observed.inputTokens,
+      outputTokens: observed.outputTokens,
+      costMicros: observedCost(pricing, provider, estimate, observed),
+      costSource: 'usage',
+    };
+  }
+  const outputTokens = Math.max(estimate.outputTokens, tokensFromBytes(progress.outputBytes));
+  const inputTokens = estimate.inputTokens;
+  const priced = priceTokens(pricing, provider, estimate.model, inputTokens, outputTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    costMicros: Math.max(estimate.costMicros, priced),
+    costSource: 'estimate',
+  };
+}
+
+function sawUsage(usage: TokenUsage): boolean {
+  return (
+    usage.inputTokens > 0 ||
+    usage.outputTokens > 0 ||
+    usage.cacheCreationInputTokens > 0 ||
+    usage.cacheReadInputTokens > 0 ||
+    (usage.costUsd !== undefined && usage.costUsd > 0)
+  );
 }
 
 function settleCost(
@@ -601,28 +929,10 @@ function settleCost(
   costSource: 'usage' | 'estimate' | 'none';
 } {
   if (observed) {
-    const fromTokens = priceTokens(
-      pricing,
-      provider,
-      estimate.model,
-      observed.inputTokens,
-      observed.outputTokens,
-      {
-        cacheCreationInputTokens: observed.cacheCreationInputTokens,
-        cacheReadInputTokens: observed.cacheReadInputTokens,
-      },
-    );
-    const reported =
-      provider === 'openrouter' &&
-      observed.costUsd !== undefined &&
-      Number.isFinite(observed.costUsd) &&
-      observed.costUsd >= 0
-        ? usdToMicros(observed.costUsd)
-        : null;
     return {
       inputTokens: observed.inputTokens,
       outputTokens: observed.outputTokens,
-      costMicros: reported ?? fromTokens,
+      costMicros: observedCost(pricing, provider, estimate, observed),
       costSource: 'usage',
     };
   }
@@ -664,6 +974,59 @@ function usageFrom(
     httpStatus: patch.httpStatus,
     requestId,
   };
+}
+
+function releaseRejected(
+  context: ProxyContext,
+  reservationId: string,
+  app: { id: string; name: string },
+  provider: ProviderId,
+  estimate: UsageEstimate,
+  requestId: string,
+  patch: {
+    httpStatus: number;
+    costMicros: number;
+    costSource: 'none';
+    inputTokens: number;
+    outputTokens: number;
+  },
+): void {
+  context.store.release(reservationId);
+  context.store.insertUsage(
+    usageFrom(app, provider, estimate, requestId, {
+      status: 'rejected',
+      ...patch,
+    }),
+  );
+}
+
+function publishUsage(
+  context: ProxyContext,
+  app: string,
+  provider: ProviderId,
+  model: string,
+  requestId: string,
+  settled: {
+    inputTokens: number;
+    outputTokens: number;
+    costMicros: number;
+    status: string;
+    httpStatus: number;
+  },
+): void {
+  context.events.publish({
+    type: 'usage.recorded',
+    at: new Date().toISOString(),
+    app,
+    provider,
+    model,
+    inputTokens: settled.inputTokens,
+    outputTokens: settled.outputTokens,
+    costMicros: settled.costMicros,
+    status: settled.status,
+    httpStatus: settled.httpStatus,
+    requestId,
+  });
 }
 
 function approvalHoldReason(
