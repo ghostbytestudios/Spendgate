@@ -20,7 +20,7 @@ export function CopyButton({ targetId, label }: { targetId: string; label: strin
 
   return (
     <span className="inline-flex items-center gap-2">
-      <button type="button" className="border border-[#1c1915] px-3" onClick={() => void copy()}>
+      <button type="button" className="btn-ghost" onClick={() => void copy()}>
         {label}
       </button>
       <span role="status">{status}</span>

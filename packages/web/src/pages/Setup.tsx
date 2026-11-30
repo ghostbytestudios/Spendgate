@@ -31,46 +31,48 @@ export function SetupPage() {
   }
 
   return (
-    <main className="mx-auto max-w-md px-4 py-16">
-      <h1 className="mb-2 text-3xl">Pair this browser</h1>
-      <p className="mb-6 text-sm" id="pair-why">
-        Spndr printed a one-time code in the terminal, or you can run <code>spndr pair</code>. The
-        code is checked on this computer and is not sent anywhere else.
-      </p>
-      <form
-        method="post"
-        action="/api/v1/session/pair"
-        aria-labelledby="pair-title"
-        onSubmit={onSubmit}
-      >
-        <h2 id="pair-title" className="sr-only">
-          Pairing code
-        </h2>
-        <div className="mb-6 flex flex-col gap-1">
-          <label htmlFor="code">Pairing code</label>
-          <input
-            id="code"
-            name="code"
-            required
-            minLength={8}
-            maxLength={8}
-            autoComplete="one-time-code"
-            autoCorrect="off"
-            autoCapitalize="characters"
-            spellCheck={false}
-            aria-describedby={error ? 'pair-error pair-why' : 'pair-why'}
-            aria-invalid={error ? true : undefined}
-          />
-          {error ? (
-            <p id="pair-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </div>
-        <button type="submit" disabled={pending} className="bg-[#1c1915] px-4 text-[#f4f0e6]">
-          {pending ? 'Checking…' : 'Pair this browser'}
-        </button>
-      </form>
+    <main className="setup">
+      <div className="card setup-card stack">
+        <h1>Pair this browser</h1>
+        <p className="hint" id="pair-why">
+          Spndr printed a one-time code in the terminal, or you can run <code>spndr pair</code>. The
+          code is checked on this computer and is not sent anywhere else.
+        </p>
+        <form
+          method="post"
+          action="/api/v1/session/pair"
+          aria-labelledby="pair-title"
+          onSubmit={onSubmit}
+        >
+          <h2 id="pair-title" className="sr-only">
+            Pairing code
+          </h2>
+          <div className="field">
+            <label htmlFor="code">Pairing code</label>
+            <input
+              id="code"
+              name="code"
+              required
+              minLength={8}
+              maxLength={8}
+              autoComplete="one-time-code"
+              autoCorrect="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              aria-describedby={error ? 'pair-error pair-why' : 'pair-why'}
+              aria-invalid={error ? true : undefined}
+            />
+            {error ? (
+              <p id="pair-error" role="alert">
+                {error}
+              </p>
+            ) : null}
+          </div>
+          <button type="submit" disabled={pending} className="btn">
+            {pending ? 'Checking…' : 'Pair this browser'}
+          </button>
+        </form>
+      </div>
     </main>
   );
 }

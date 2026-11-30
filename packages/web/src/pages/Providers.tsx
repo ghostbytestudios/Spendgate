@@ -41,20 +41,16 @@ export function ProvidersPage() {
   }
 
   return (
-    <section>
-      <h1 className="mb-2 text-3xl">Providers</h1>
-      <p className="mb-4 text-sm">
+    <section className="stack">
+      <p className="hint">
         A key is either stored or not. Spndr never sends the key back to this page.
       </p>
-      <p role="status" className="mb-4 min-h-6 text-sm">
+      <p role="status" className="hint">
         {message}
       </p>
-      <ul className="mb-8 space-y-2">
+      <ul className="stack">
         {(keys.data?.keys ?? []).map((item) => (
-          <li
-            key={item.provider}
-            className="flex items-center justify-between border border-[#1c1915] bg-white px-3 py-2"
-          >
+          <li key={item.provider} className="card">
             <span>
               {item.provider}{' '}
               <strong>
@@ -64,7 +60,7 @@ export function ProvidersPage() {
             {item.set ? (
               <button
                 type="button"
-                className="border border-[#8f1d1d] px-3 text-[#8f1d1d]"
+                className="btn-danger"
                 onClick={() => {
                   setTarget(item.provider);
                   dialog.current?.showModal();
@@ -76,11 +72,15 @@ export function ProvidersPage() {
           </li>
         ))}
       </ul>
-      <form method="post" action="/api/v1/keys" aria-labelledby="rotate-title" onSubmit={saveKey}>
-        <h2 id="rotate-title" className="mb-3 text-xl">
-          Store or replace a key
-        </h2>
-        <div className="mb-4 flex max-w-md flex-col gap-1">
+      <form
+        method="post"
+        action="/api/v1/keys"
+        className="card stack"
+        aria-labelledby="rotate-title"
+        onSubmit={saveKey}
+      >
+        <h2 id="rotate-title">Store or replace a key</h2>
+        <div className="field">
           <label htmlFor="provider">Provider</label>
           <select id="provider" name="provider" required defaultValue="openai">
             <option value="openai">OpenAI</option>
@@ -88,7 +88,7 @@ export function ProvidersPage() {
             <option value="openrouter">OpenRouter</option>
           </select>
         </div>
-        <div className="mb-4 flex max-w-md flex-col gap-1">
+        <div className="field">
           <label htmlFor="key">Provider key</label>
           <input
             id="key"
@@ -102,30 +102,22 @@ export function ProvidersPage() {
             spellCheck={false}
             aria-describedby="key-help"
           />
-          <p id="key-help" className="text-sm">
+          <p id="key-help" className="hint">
             Pasted once. Cleared from this form after it is stored.
           </p>
         </div>
-        <button type="submit" className="bg-[#1c1915] px-4 text-[#f4f0e6]">
+        <button type="submit" className="btn">
           Store key
         </button>
       </form>
       <dialog ref={dialog} aria-labelledby="delete-title">
-        <h1 id="delete-title" className="mb-3 text-xl">
-          Delete the {target} key?
-        </h1>
-        <p className="mb-4 text-sm">
-          Apps using this provider will fail until you store a new key.
-        </p>
-        <form method="dialog" className="flex gap-2">
-          <button type="submit" value="cancel" autoFocus>
+        <h1 id="delete-title">Delete the {target} key?</h1>
+        <p className="hint">Apps using this provider will fail until you store a new key.</p>
+        <form method="dialog" className="decisions">
+          <button type="submit" value="cancel" className="btn-ghost" autoFocus>
             Keep key
           </button>
-          <button
-            type="button"
-            className="bg-[#8f1d1d] px-3 text-white"
-            onClick={() => void removeKey()}
-          >
+          <button type="button" className="btn-danger" onClick={() => void removeKey()}>
             Delete key
           </button>
         </form>

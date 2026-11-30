@@ -348,6 +348,7 @@ export async function proxyRequest(
           model: estimate.model,
           estimateMicros: estimate.costMicros,
           expiresAt: approval.expiresAt,
+          known: knownModel,
         });
         approvalId = approval.id;
         const pending = context.approvals.hold(approval.id, rule.timeoutMs);
@@ -1026,6 +1027,7 @@ function publishUsage(
     status: settled.status,
     httpStatus: settled.httpStatus,
     requestId,
+    known: context.pricing.rateFor(provider, model).known,
   });
 }
 

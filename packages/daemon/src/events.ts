@@ -11,6 +11,8 @@ export type DaemonEvent =
       status: string;
       httpStatus: number;
       requestId: string;
+      /** False when the model is missing from the price table. */
+      known: boolean;
     }
   | {
       type: 'request.rejected';
@@ -46,6 +48,8 @@ export type DaemonEvent =
       model: string;
       estimateMicros: number;
       expiresAt: string;
+      /** False when the hold is for a model missing from the price table. */
+      known: boolean;
     }
   | {
       type: 'approval.resolved';

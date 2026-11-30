@@ -242,7 +242,10 @@ export async function handleApi(
               id: url.searchParams.get('afterId') ?? '',
             })
           : context.store.listUsage({ ...filter, order: 'desc' }).reverse();
-      sendJson(res, 200, { ok: true, entries: rows.map(usageJson) });
+      sendJson(res, 200, {
+        ok: true,
+        entries: rows.map((row) => usageJson(context, row)),
+      });
       return true;
     }
     if (method === 'GET' && path === '/approvals') {
@@ -251,7 +254,10 @@ export async function handleApi(
         status === 'pending' || status === 'allowed' || status === 'denied' || status === 'expired'
           ? context.store.listApprovals(status)
           : context.store.listApprovals();
-      sendJson(res, 200, { ok: true, approvals: rows.map(approvalJson) });
+      sendJson(res, 200, {
+        ok: true,
+        approvals: rows.map((row) => approvalJson(context, row)),
+      });
       return true;
     }
     const approvalRule = /^\/apps\/([^/]+)\/approval$/.exec(path);
@@ -370,16 +376,19 @@ function csrfSatisfied(
   return csrfMatches(session, header);
 }
 
-function approvalJson(row: {
-  id: string;
-  appName: string;
-  provider: string;
-  model: string;
-  estimateMicros: number;
-  status: string;
-  createdAt: string;
-  expiresAt: string;
-}) {
+function approvalJson(
+  context: ApiContext,
+  row: {
+    id: string;
+    appName: string;
+    provider: string;
+    model: string;
+    estimateMicros: number;
+    status: string;
+    createdAt: string;
+    expiresAt: string;
+  },
+) {
   return {
     id: row.id,
     app: row.appName,
@@ -389,7 +398,16 @@ function approvalJson(row: {
     status: row.status,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
+    known: modelKnown(context, row.provider, row.model),
   };
+}
+
+function modelKnown(context: ApiContext, provider: string, model: string): boolean {
+  try {
+    return context.pricing.rateFor(assertProvider(provider), model).known;
+  } catch {
+    return true;
+  }
 }
 
 function healthBody(context: ApiContext): Record<string, unknown> {
@@ -484,7 +502,7 @@ function appJson(app: {
   };
 }
 
-function usageJson(row: UsageRow) {
+function usageJson(context: ApiContext, row: UsageRow) {
   return {
     id: row.id,
     createdAt: row.createdAt,
@@ -499,6 +517,7 @@ function usageJson(row: UsageRow) {
     status: row.status,
     httpStatus: row.httpStatus,
     requestId: row.requestId,
+    known: modelKnown(context, row.provider, row.model),
   };
 }
 
