@@ -160,7 +160,7 @@ export function demoResponse(path: string, method: string): unknown {
     return {
       ok: true,
       service: 'spndr',
-      version: '0.1.0',
+      version: '1.0.0',
       apiVersion: 1,
       pricingVersion: 1,
       port: 8787,

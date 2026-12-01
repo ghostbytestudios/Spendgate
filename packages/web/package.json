@@ -1,6 +1,6 @@
 {
   "name": "@spndr/web",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Local dashboard served by the Spndr daemon at /ui.",
   "license": "GPL-3.0-or-later",
